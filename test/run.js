@@ -24,9 +24,10 @@ for (const file of files) {
     logLevel: "error",
   });
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "anamnesis-home-"));
-  const res = spawnSync(process.execPath, ["--test", "--test-reporter=spec", "--test-timeout=30000", outfile], {
+  const res = spawnSync(process.execPath, ["--test", "--test-reporter=spec", "--test-timeout=30000", ...(process.env.TEST_PATTERN ? ["--test-name-pattern", process.env.TEST_PATTERN] : []), outfile], {
     stdio: "inherit",
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    // Own port range, so tests never meet the real IDE gateways (17840+).
+    env: { ...process.env, HOME: home, USERPROFILE: home, ANAMNESIS_GATEWAY_PORT_BASE: "27840" },
     cwd: root,
   });
   if (res.status !== 0) failed = true;

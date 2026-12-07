@@ -9,6 +9,7 @@ import {
   updateCredentialSet,
 } from "./api";
 import {
+  contextForCipher,
   CredentialEntry,
   decryptCredentialSet,
   encryptCredentialSet,
@@ -118,8 +119,7 @@ export class CredentialsPanel {
     try {
       this._panel.webview.postMessage({ type: "loading" });
       const row = await fetchCredentialSet(this._credentialId);
-      const ctx = await getEncryptionContext();
-      const entries = decryptCredentialSet(row.cipher, ctx);
+      const entries = decryptCredentialSet(row.cipher, await contextForCipher(row.cipher));
       this._locked = row.locked === true;
       this._panel.title = `Credentials: ${row.name}`;
       this._panel.webview.postMessage({

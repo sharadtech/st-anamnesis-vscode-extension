@@ -9,6 +9,7 @@ import * as api from "../src/api";
 import * as local from "../src/localStore";
 import { getModeState, probe } from "../src/mode";
 import {
+  contextForCipher,
   decryptCredentialSet,
   encryptCredentialSet,
   getCloudEncryptionContext,
@@ -86,6 +87,17 @@ test("network failure mid-session: write lands locally and mode flips", async ()
   assert.ok(api.isLocalId(row._id));
   assert.equal(getModeState().mode, "local");
   assert.equal(getModeState().reason, "unreachable");
+  await cloud.start(port);
+});
+
+test("decrypt picks the key from the blob, not the mode", async () => {
+  await goOnline();
+  const cloudCipher = encryptCredentialSet([{ key: "K", type: "text", value: "cloud" }], await getCloudEncryptionContext());
+  const localCipher = encryptCredentialSet([{ key: "K", type: "text", value: "local" }], getLocalEncryptionContext());
+  // A cloud set fetched just before the switch to local mode still opens.
+  await goOffline();
+  assert.equal(decryptCredentialSet(cloudCipher, await contextForCipher(cloudCipher))[0].value, "cloud");
+  assert.equal(decryptCredentialSet(localCipher, await contextForCipher(localCipher))[0].value, "local");
   await cloud.start(port);
 });
 

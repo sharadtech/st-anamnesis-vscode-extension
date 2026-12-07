@@ -3,7 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { config } from "./api";
-import { startCredentialsMcpServer } from "./credentialsMcpServer";
+import { GatewayIdentity, startCredentialsMcpServer } from "./credentialsMcpServer";
 
 export const AI_TOOLS_DISABLED_KEY = "anamnesis.aiToolsDisabled";
 
@@ -72,10 +72,25 @@ function vscodeTargetFor(folder: string, label: string): IdeTarget {
   };
 }
 
+/** Identity of this IDE app for its local MCP gateway (one gateway per app). */
+export function gatewayIdentity(): GatewayIdentity {
+  const ide = detectIde();
+  if (ide.kind === "cursor") {
+    return { app: "cursor", label: "Cursor" };
+  }
+  if (/insiders/i.test(ide.label)) {
+    return { app: "vscode-insiders", label: ide.label };
+  }
+  if (/codium/i.test(ide.label)) {
+    return { app: "vscodium", label: ide.label };
+  }
+  return { app: "vscode", label: ide.label };
+}
+
 /**
- * The running IDE plus every other supported IDE installed on this machine, so
- * one Install (or one restart of either IDE) refreshes all of them with the
- * shared credentials-MCP port and token.
+ * The running IDE plus every other supported IDE installed on this machine.
+ * Used only to remove entries: each IDE registers its own gateway itself, so
+ * one IDE never points another IDE's agents at its own gateway.
  */
 export function allIdeTargets(): IdeTarget[] {
   const running = detectIde();
@@ -258,6 +273,12 @@ Use \`get_credentials\` only when the user refers to a stored credential set
 with multiple Anamnesis projects; prefer a set whose \`projectTags\` include
 the current project when more than one match exists.
 
+Each IDE (VS Code, Cursor) runs its own gateway with its own Anamnesis settings;
+Claude Code uses a shared one served by whichever IDE is open. Both tools return
+\`servedBy\` (\`ide\`, \`mode\`: cloud or local). If a set is not found and
+\`servedBy.mode\` is \`local\`, tell the user that IDE is not connected to
+Anamnesis Cloud (its status bar shows why) instead of saying the set does not exist.
+
 A locked set opens read-only in the Anamnesis sidebar and cannot be deleted until
 it is unlocked. Locking does not block these tools: when the user asks for a
 stored set, call \`get_credentials\` as usual.
@@ -379,8 +400,8 @@ function removeMcpKeys(mcpPath: string, rootKey: "mcpServers" | "servers"): bool
 /**
  * Claude Code (CLI and its VS Code / Cursor extension) does not read the IDE's
  * mcp.json. User-scope MCP servers live in ~/.claude.json under "mcpServers",
- * and personal skills in ~/.claude/skills/<name>/SKILL.md. Written from both
- * IDEs so Claude Code always has the current credentials-MCP port and token.
+ * and personal skills in ~/.claude/skills/<name>/SKILL.md. It points at the
+ * gateway's shared port, which whichever IDE is open serves.
  */
 export interface ClaudeCodeTarget {
   configPath: string;
@@ -490,8 +511,6 @@ export interface RegisterResult {
   skillPath: string;
   ide: IdeKind;
   ideLabel: string;
-  /** Other installed IDEs whose mcp.json and skill were also refreshed. */
-  otherIdes: string[];
   /** Set when Claude Code is present and its files were synced. */
   claudeCode?: { configPath: string; skillPath: string; configUpdated: boolean };
   /** Non-fatal problem syncing Claude Code (IDE install still succeeded). */
@@ -505,34 +524,27 @@ export async function registerAiTools(): Promise<RegisterResult> {
   const ide = detectIde();
   const credentialsMcp = await startCredentialsMcpServer();
 
-  const others: string[] = [];
-  for (const target of allIdeTargets()) {
-    if (target.kind === "cursor") {
-      writeCursorMcp(
-        target.mcpPath,
-        cursorMcpEntry(credentialsMcp.graphUrl, credentialsMcp.url, credentialsMcp.token)
-      );
-    } else {
-      writeVsCodeMcp(
-        target.mcpPath,
-        vscodeMcpEntry(credentialsMcp.graphUrl, credentialsMcp.url, credentialsMcp.token)
-      );
-    }
-    fs.mkdirSync(path.dirname(target.skillPath), { recursive: true });
-    fs.writeFileSync(target.skillPath, skillContent(serverUrl), "utf-8");
-    if (target.mcpPath !== ide.mcpPath) {
-      others.push(target.label);
-    }
+  // Only this IDE's config: its agents must reach the gateway that runs with
+  // this IDE's settings. The other IDE registers its own gateway on activation.
+  if (ide.kind === "cursor") {
+    writeCursorMcp(ide.mcpPath, cursorMcpEntry(credentialsMcp.graphUrl, credentialsMcp.url, credentialsMcp.token));
+  } else {
+    writeVsCodeMcp(ide.mcpPath, vscodeMcpEntry(credentialsMcp.graphUrl, credentialsMcp.url, credentialsMcp.token));
   }
+  fs.mkdirSync(path.dirname(ide.skillPath), { recursive: true });
+  fs.writeFileSync(ide.skillPath, skillContent(serverUrl), "utf-8");
 
   let claudeCode: RegisterResult["claudeCode"];
   let claudeCodeError: string | undefined;
   if (claudeCodeInstalled()) {
     const cc = claudeCodeTarget();
     try {
+      // Claude Code's config is shared by every IDE: use the shared port (served by
+      // whichever IDE is open), or this IDE's own port if another program holds it.
+      const target = credentialsMcp.shared ?? credentialsMcp;
       const configUpdated = writeClaudeCodeMcp(
         cc.configPath,
-        claudeCodeMcpEntry(credentialsMcp.graphUrl, credentialsMcp.url, credentialsMcp.token)
+        claudeCodeMcpEntry(target.graphUrl, target.url, credentialsMcp.token)
       );
       fs.mkdirSync(path.dirname(cc.skillPath), { recursive: true });
       fs.writeFileSync(cc.skillPath, skillContent(serverUrl), "utf-8");
@@ -549,7 +561,6 @@ export async function registerAiTools(): Promise<RegisterResult> {
     skillPath: ide.skillPath,
     ide: ide.kind,
     ideLabel: ide.label,
-    otherIdes: others,
     claudeCode,
     claudeCodeError,
   };

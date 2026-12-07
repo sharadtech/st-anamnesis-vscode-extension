@@ -37,9 +37,15 @@ import {
   registerAiTools,
   unregisterAiTools,
   syncAiToolsSilently,
+  gatewayIdentity,
   AI_TOOLS_DISABLED_KEY,
 } from "./aiTools";
 import {
+  checkGatewayHealth,
+  GatewayHealth,
+  getCredentialsMcpInfo,
+  getGatewayIdentity,
+  setGatewayIdentity,
   startCredentialsMcpServer,
   stopCredentialsMcpServer,
 } from "./credentialsMcpServer";
@@ -456,6 +462,9 @@ async function setCredentialLock(
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
+  setGatewayIdentity(gatewayIdentity());
+
   projectsProvider = new ProjectsProvider();
   const treeView = vscode.window.createTreeView("anamnesis.projects", {
     treeDataProvider: projectsProvider,
@@ -863,21 +872,49 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  // Status bar shows Cloud / Local / Syncing; click to re-check the connection.
-  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  // Bottom right: Anamnesis Cloud connectivity, then this IDE's MCP gateway.
+  statusItem = vscode.window.createStatusBarItem("anamnesis.cloud", vscode.StatusBarAlignment.Right, 101);
+  statusItem.name = "Anamnesis Cloud";
   statusItem.command = "anamnesis.checkConnection";
-  context.subscriptions.push(statusItem);
+  mcpItem = vscode.window.createStatusBarItem("anamnesis.mcp", vscode.StatusBarAlignment.Right, 100);
+  mcpItem.name = "Anamnesis MCP Tools";
+  mcpItem.command = "anamnesis.showStatus";
+  context.subscriptions.push(statusItem, mcpItem);
   updateStatus();
   statusItem.show();
-  // Keep the pending-item count fresh after local saves made from panels.
-  const statusTimer = setInterval(updateStatus, 15_000);
+  mcpItem.show();
+  // Keep the pending-item count and the gateway health fresh.
+  const statusTimer = setInterval(() => void refreshGatewayHealth(), 15_000);
   context.subscriptions.push({ dispose: () => clearInterval(statusTimer) });
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("anamnesis.showStatus", () => showStatusDetails()),
+    vscode.commands.registerCommand("anamnesis.restartMcpGateway", async () => {
+      gatewayHealth = undefined;
+      gatewayError = undefined;
+      updateStatus();
+      try {
+        await stopCredentialsMcpServer();
+        await startCredentialsMcpServer();
+        await syncAiToolsIfEnabled(context);
+        await refreshGatewayHealth();
+        vscode.window.showInformationMessage(
+          `Anamnesis: MCP gateway restarted for ${getGatewayIdentity().label}. In Claude Code, run /mcp if it does not reconnect.`
+        );
+      } catch (err) {
+        gatewayError = err instanceof Error ? err.message : String(err);
+        await refreshGatewayHealth();
+        vscode.window.showErrorMessage(`Anamnesis: could not restart the MCP gateway: ${gatewayError}`);
+      }
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand("anamnesis.checkConnection", async () => {
-      statusItem.text = "$(sync~spin) Anamnesis";
+      statusItem.text = "$(sync~spin) Anamnesis Cloud";
       const state = await probe();
       updateStatus();
+      void refreshGatewayHealth();
       if (state.mode === "cloud") {
         const ran = await runSync(true);
         if (!ran) {
@@ -904,6 +941,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     onDidChangeMode((state) => {
       updateStatus();
+      void refreshGatewayHealth();
       refreshAllViews();
       if (state.mode === "cloud") {
         void runSync(false);
@@ -927,14 +965,15 @@ export function activate(context: vscode.ExtensionContext): void {
   void startCredentialsMcpServer()
     .then(() => syncAiToolsIfEnabled(context))
     .catch((err) => {
-      console.error(
-        "Anamnesis: could not start local MCP gateway:",
-        err instanceof Error ? err.message : err
-      );
-    });
+      gatewayError = err instanceof Error ? err.message : String(err);
+      console.error("Anamnesis: could not start local MCP gateway:", gatewayError);
+    })
+    .finally(() => void refreshGatewayHealth());
 }
 
 let statusItem: vscode.StatusBarItem;
+let mcpItem: vscode.StatusBarItem;
+let gatewayHealth: GatewayHealth | undefined;
 let syncing = false;
 
 function refreshAllViews(): void {
@@ -945,28 +984,199 @@ function refreshAllViews(): void {
   GraphPanel.current?.refresh();
 }
 
-function updateStatus(): void {
-  if (!statusItem) return;
+// ---- Status bar (bottom right): Anamnesis Cloud + this IDE's MCP gateway ----
+
+type Light = "green" | "yellow" | "red" | "grey";
+const DOT: Record<Light, string> = { green: "🟢", yellow: "🟡", red: "🔴", grey: "⚪" };
+
+interface StatusRow {
+  service: string;
+  light: Light;
+  status: string;
+  servedBy: string;
+}
+
+function paint(item: vscode.StatusBarItem, light: Light): void {
+  item.color = light === "green" ? new vscode.ThemeColor("charts.green") : undefined;
+  item.backgroundColor =
+    light === "yellow"
+      ? new vscode.ThemeColor("statusBarItem.warningBackground")
+      : light === "red"
+        ? new vscode.ThemeColor("statusBarItem.errorBackground")
+        : undefined;
+}
+
+type GatewaySlot = GatewayHealth["app"] | GatewayHealth["shared"];
+
+function gatewayState(slot: GatewaySlot | undefined): { light: Light; status: string } {
+  if (!slot) {
+    return gatewayError
+      ? { light: "red", status: `Not running: ${gatewayError}` }
+      : { light: "grey", status: "Starting…" };
+  }
+  if (slot.role === "down") return { light: "red", status: "Not running" };
+  if (slot.role === "unavailable") return { light: "red", status: `Port ${slot.port} is used by another program` };
+  if (slot.peer?.mode === "local") {
+    const reason = describeReason(slot.peer.reason as ModeState["reason"]);
+    return { light: "yellow", status: `Local store${reason ? ` (${reason})` : ""}` };
+  }
+  if (slot.peer?.mode === "cloud") return { light: "green", status: "Cloud" };
+  return { light: "green", status: "Running (busy)" };
+}
+
+function servedByLabel(slot: GatewaySlot | undefined): string {
+  if (!slot?.port) return "—";
+  const where = `127.0.0.1:${slot.port}`;
+  if (slot.role === "owner") return `this window · ${where}`;
+  if (slot.peer) return `${slot.peer.ide}${slot.peer.pid ? ` (pid ${slot.peer.pid})` : ""} · ${where}`;
+  return `another window · ${where}`;
+}
+
+function statusRows(): StatusRow[] {
   const state = getModeState();
+  const c = localCounts();
+  const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
+  const cloudLight: Light = state.mode === "cloud" ? "green" : state.reason === "auth-failed" ? "red" : "yellow";
+  const rows: StatusRow[] = [
+    {
+      service: "Anamnesis Cloud",
+      light: cloudLight,
+      status: state.mode === "cloud" ? "Connected" : `Local mode: ${describeReason(state.reason)}`,
+      servedBy: config().serverUrl || "not configured",
+    },
+    {
+      service: "Sidebar: graphs, prompts, AI Context, credentials",
+      light: state.mode === "cloud" ? "green" : "yellow",
+      status:
+        state.mode === "cloud"
+          ? `Cloud${pending ? ` (+${pending} local item(s) to upload)` : ""}`
+          : `Local store (${pending} item(s) to upload later)`,
+      servedBy: state.mode === "cloud" ? "Anamnesis Cloud" : localRoot(),
+    },
+  ];
+  const app = gatewayHealth?.app;
+  const appState = gatewayState(app);
+  rows.push(
+    {
+      service: "MCP anamnesis (graphs + AI Context)",
+      light: appState.light,
+      status: appState.status === "Cloud" ? "Cloud relay" : appState.status,
+      servedBy: servedByLabel(app),
+    },
+    {
+      service: "MCP anamnesis-credentials",
+      light: appState.light,
+      status: appState.status === "Cloud" ? "Cloud credential sets" : appState.status,
+      servedBy: servedByLabel(app),
+    }
+  );
+  const shared = gatewayHealth?.shared;
+  const sharedState = gatewayState(shared);
+  rows.push({
+    service: "Claude Code MCP (shared by all IDEs)",
+    light: shared?.role === "unavailable" ? "yellow" : sharedState.light,
+    status:
+      shared?.role === "unavailable"
+        ? `Port ${shared.port} taken by another program; Claude Code uses this IDE's gateway`
+        : sharedState.status,
+    servedBy: servedByLabel(shared),
+  });
+  return rows;
+}
+
+function statusTooltip(): vscode.MarkdownString {
+  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const md = new vscode.MarkdownString(undefined, true);
+  md.appendMarkdown(`**Anamnesis** · ${cell(getGatewayIdentity().label)}\n\n`);
+  md.appendMarkdown("| | Service | Status | Served by |\n|---|---|---|---|\n");
+  for (const r of statusRows()) {
+    md.appendMarkdown(`| ${DOT[r.light]} | ${cell(r.service)} | ${cell(r.status)} | ${cell(r.servedBy)} |\n`);
+  }
+  md.appendMarkdown(
+    "\n🟢 cloud · 🟡 local, this machine only · 🔴 not available\n\n" +
+      "Click **Anamnesis Cloud** to re-check the connection, **MCP** for details and restart."
+  );
+  return md;
+}
+
+function updateStatus(): void {
+  if (!statusItem || !mcpItem) return;
+  const state = getModeState();
+  const tooltip = statusTooltip();
+
   if (syncing) {
     statusItem.text = "$(sync~spin) Anamnesis: Syncing";
-    statusItem.tooltip = "Uploading local data to Anamnesis Cloud…";
-    return;
-  }
-  if (state.mode === "cloud") {
-    statusItem.text = "$(cloud) Anamnesis";
-    statusItem.tooltip = `Anamnesis: Cloud mode\n${state.detail}\nClick to re-check.`;
-    statusItem.backgroundColor = undefined;
+    paint(statusItem, "grey");
+  } else if (state.mode === "cloud") {
+    statusItem.text = "$(cloud) Anamnesis Cloud";
+    paint(statusItem, "green");
   } else {
     const c = localCounts();
     const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
     statusItem.text = `$(device-desktop) Anamnesis: Local${pending ? ` (${pending})` : ""}`;
-    statusItem.tooltip =
-      `Anamnesis: Local mode. ${describeReason(state.reason)}.\n${state.detail}\n` +
-      `Stored in ${localRoot()}: ${c.graphs} graph(s), ${c.prompts} prompt(s), ` +
-      `${c.aiContexts} AI Context, ${c.credentials} credential set(s).\nClick to re-check the connection.`;
-    statusItem.backgroundColor =
-      state.reason === "auth-failed" ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
+    paint(statusItem, state.reason === "auth-failed" ? "red" : "yellow");
+  }
+  statusItem.tooltip = tooltip;
+
+  const app = gatewayState(gatewayHealth?.app);
+  mcpItem.text =
+    app.light === "grey"
+      ? "$(loading~spin) MCP"
+      : app.light === "red"
+        ? "$(plug) MCP: Down"
+        : app.light === "yellow"
+          ? "$(plug) MCP: Local"
+          : "$(plug) MCP";
+  paint(mcpItem, app.light);
+  mcpItem.tooltip = tooltip;
+}
+
+let gatewayError: string | undefined;
+let healthRun: Promise<void> | undefined;
+
+/** Probe this IDE's gateway and Claude Code's shared one, then repaint. */
+function refreshGatewayHealth(): Promise<void> {
+  if (!healthRun) {
+    healthRun = (async () => {
+      try {
+        if (!getCredentialsMcpInfo()) {
+          gatewayHealth = undefined; // still starting, or failed (gatewayError)
+          return;
+        }
+        gatewayError = undefined;
+        gatewayHealth = await checkGatewayHealth();
+      } catch {
+        // keep the last result
+      } finally {
+        healthRun = undefined;
+        updateStatus();
+      }
+    })();
+  }
+  return healthRun;
+}
+
+async function showStatusDetails(): Promise<void> {
+  await refreshGatewayHealth();
+  type Item = vscode.QuickPickItem & { command?: string };
+  const items: Item[] = [
+    { label: "Status", kind: vscode.QuickPickItemKind.Separator },
+    ...statusRows().map((r) => ({
+      label: `${DOT[r.light]} ${r.service}`,
+      description: r.status,
+      detail: `Served by: ${r.servedBy}`,
+    })),
+    { label: "Actions", kind: vscode.QuickPickItemKind.Separator },
+    { label: "$(debug-restart) Restart MCP gateway", command: "anamnesis.restartMcpGateway" },
+    { label: "$(cloud) Check Cloud Connection", command: "anamnesis.checkConnection" },
+    { label: "$(tools) Install MCP & Skill", command: "anamnesis.registerAiTools" },
+  ];
+  const pick = await vscode.window.showQuickPick(items, {
+    title: `Anamnesis status · ${getGatewayIdentity().label}`,
+    placeHolder: "🟢 cloud · 🟡 local, this machine only · 🔴 not available",
+  });
+  if (pick?.command) {
+    await vscode.commands.executeCommand(pick.command);
   }
 }
 
@@ -1057,7 +1267,7 @@ async function runRegisterAiTools(): Promise<boolean> {
     if (res.claudeCodeError) {
       vscode.window.showWarningMessage(`Anamnesis: Claude Code MCP config not updated: ${res.claudeCodeError}`);
     }
-    const targets = [res.ideLabel, ...res.otherIdes, ...(res.claudeCode ? ["Claude Code"] : [])].join(", ");
+    const targets = [res.ideLabel, ...(res.claudeCode ? ["Claude Code"] : [])].join(", ");
     const reload = await vscode.window.showInformationMessage(
       `Anamnesis: MCP and skill installed for ${targets}. Reload the window so the IDE picks them up (in Claude Code, run /mcp to reconnect).`,
       "Reload Window"
@@ -1133,9 +1343,10 @@ function relativizeUri(uri?: vscode.Uri): string | undefined {
   return uri.fsPath;
 }
 
-export function deactivate(): void {
+export function deactivate(): Promise<void> {
   if (GraphPanel.current) {
     GraphPanel.current.dispose();
   }
-  void stopCredentialsMcpServer();
+  // Returned so the IDE waits: the release tells other windows to take over at once.
+  return stopCredentialsMcpServer();
 }

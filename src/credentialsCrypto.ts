@@ -112,6 +112,15 @@ export async function getEncryptionContext(): Promise<EncryptionContext> {
   return isLocalMode() ? getLocalEncryptionContext() : getCloudEncryptionContext();
 }
 
+/**
+ * Context for decrypting an existing blob. The key follows the blob (its keyId),
+ * not the current mode: a cloud set fetched just before a switch to local mode
+ * still needs the cloud key, and a local set always needs the local key.
+ */
+export async function contextForCipher(cipher: CipherBlob | undefined): Promise<EncryptionContext> {
+  return isLocalCipher(cipher) ? getLocalEncryptionContext() : getCloudEncryptionContext();
+}
+
 /** Re-encrypt a blob for where it is being stored (local store or cloud). */
 export async function reencryptFor(target: "local" | "cloud", cipher: CipherBlob): Promise<CipherBlob> {
   const local = isLocalCipher(cipher);

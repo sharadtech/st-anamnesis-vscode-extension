@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { fetchCredentialSet, projectTagsOf } from "./api";
-import { decryptCredentialSet, getEncryptionContext } from "./credentialsCrypto";
+import { contextForCipher, decryptCredentialSet } from "./credentialsCrypto";
 
 export class CredentialsViewPanel {
   public static current: CredentialsViewPanel | undefined;
@@ -70,8 +70,7 @@ export class CredentialsViewPanel {
     try {
       this._panel.webview.postMessage({ type: "loading" });
       const row = await fetchCredentialSet(this._credentialId);
-      const ctx = await getEncryptionContext();
-      const entries = decryptCredentialSet(row.cipher, ctx);
+      const entries = decryptCredentialSet(row.cipher, await contextForCipher(row.cipher));
       this._panel.title = `View Credentials: ${row.name}`;
       this._panel.webview.postMessage({
         type: "view",

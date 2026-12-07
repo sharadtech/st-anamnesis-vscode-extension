@@ -11,9 +11,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { config, fetchCredentialSet, fetchCredentialSets, isNetworkError, projectTagsOf } from "./api";
-import { decryptCredentialSet, getEncryptionContext } from "./credentialsCrypto";
+import { contextForCipher, decryptCredentialSet } from "./credentialsCrypto";
 import { LOCAL_GRAPH_TOOLS } from "./graphQuery";
-import { isLocalMode, markOffline, modeReady } from "./mode";
+import { describeReason, getModeState, isLocalMode, markOffline, modeReady } from "./mode";
 
 /**
  * Local MCP gateway, bound to 127.0.0.1 and protected by a bearer token:
@@ -23,24 +23,74 @@ import { isLocalMode, markOffline, modeReady } from "./mode";
  *               relayed through an MCP client session to Anamnesis Cloud. Local mode:
  *               answered from ~/.anamnesis/local. The mode is checked per request, so
  *               agents never need to reconnect when connectivity changes.
+ *
+ * Every IDE app (VS Code, Cursor, ...) runs its own gateway on its own port, so its
+ * agents are always served with that IDE's settings. Windows of the same app share
+ * one (they share settings). Claude Code reads one user-wide config, so it gets a
+ * shared port served by whichever IDE is open; another IDE takes it over within a
+ * second when that IDE closes.
  */
 
-const DEFAULT_PORT = 17841;
-const PORT_RANGE = 20;
+const PORT_BASE = Number(process.env.ANAMNESIS_GATEWAY_PORT_BASE) || 17840;
+/** Claude Code's endpoint (~/.claude.json is shared by every IDE). */
+const SHARED_PORT = PORT_BASE;
+const APP_PORT_MIN = PORT_BASE + 1;
+const APP_PORT_COUNT = 20;
+/** Stable first choice per app, so configs rarely change. */
+const DEFAULT_APP_OFFSET: Record<string, number> = { vscode: 0, cursor: 1, "vscode-insiders": 2, vscodium: 3 };
+/** A busy extension host (scan, GC, startup) can take seconds to answer. */
+const PROBE_TIMEOUT_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 2_000;
+/** Fallback for owners that crash without releasing; releases are seen via fs.watch. */
+const TAKEOVER_POLL_MS = 10_000;
 
-export interface CredentialsMcpInfo {
+export interface GatewayIdentity {
+  /** Stable app id: vscode, cursor, vscode-insiders, vscodium. */
+  app: string;
+  /** Display name, e.g. "Cursor". */
+  label: string;
+}
+
+export interface GatewayEndpoint {
+  port: number;
   /** anamnesis-credentials endpoint. */
   url: string;
   /** anamnesis (graph + AI Context) gateway endpoint. */
   graphUrl: string;
-  token: string;
-  port: number;
 }
 
-let httpServer: http.Server | undefined;
-let info: CredentialsMcpInfo | undefined;
+export interface CredentialsMcpInfo extends GatewayEndpoint {
+  /** This IDE app's gateway (url/graphUrl/port above). */
+  app: string;
+  token: string;
+  /** Claude Code's shared endpoint; undefined when its port is held by another program. */
+  shared?: GatewayEndpoint;
+}
 
-const textResult = (data: unknown) => ({
+let identity: GatewayIdentity = { app: "vscode", label: "Visual Studio Code" };
+
+/** Call once on activation, before the gateway starts. */
+export function setGatewayIdentity(id: GatewayIdentity): void {
+  identity = id;
+}
+
+export function getGatewayIdentity(): GatewayIdentity {
+  return identity;
+}
+
+/** Who answered a tool call, so agents (and users) can tell cloud from local answers. */
+function servedBy() {
+  const s = getModeState();
+  return {
+    ide: identity.label,
+    mode: s.mode,
+    ...(s.mode === "local" ? { reason: s.reason, detail: s.detail } : {}),
+  };
+}
+
+type ToolResult = { isError?: boolean; content: { type: "text"; text: string }[] };
+
+const textResult = (data: unknown): ToolResult => ({
   content: [
     {
       type: "text" as const,
@@ -54,18 +104,19 @@ function createServer(): McpServer {
   const register = server.registerTool.bind(server) as (
     name: string,
     config: { description: string; inputSchema?: Record<string, unknown> },
-    handler: (args?: Record<string, unknown>) => Promise<{ content: { type: "text"; text: string }[] }>,
+    handler: (args?: Record<string, unknown>) => Promise<ToolResult>,
   ) => void;
 
   register(
     "list_credential_sets",
     {
       description:
-        "List encrypted credential sets stored for this Anamnesis user. Returns names and metadata only, never secret values. Includes whether each set is locked in the sidebar.",
+        "List encrypted credential sets stored for this Anamnesis user. Returns names and metadata only, never secret values. Includes whether each set is locked in the sidebar, and servedBy (which IDE answered, cloud or local mode).",
     },
     async () => {
       const rows = await fetchCredentialSets();
       return textResult({
+        servedBy: servedBy(),
         count: rows.length,
         sets: rows.map((row) => ({
           id: row._id,
@@ -96,12 +147,18 @@ function createServer(): McpServer {
       const match = rows.find((row) => (row.name || "").trim().toLowerCase() === wanted)
         || rows.find((row) => (row.name || "").toLowerCase().includes(wanted));
       if (!match) {
-        return textResult(`No credential set named "${name}".`);
+        const by = servedBy();
+        const why = by.mode === "local"
+          ? ` ${by.ide}'s Anamnesis gateway is in local mode (${describeReason(by.reason)}), so only ` +
+            `credential sets saved on this machine are available. Cloud credential sets return once ` +
+            `${by.ide} reconnects; see the Anamnesis status bar items in ${by.ide}.`
+          : "";
+        return { ...textResult({ error: `No credential set named "${name}".${why}`, servedBy: by }), isError: true };
       }
       const detail = await fetchCredentialSet(match._id);
-      const ctx = await getEncryptionContext();
-      const entries = decryptCredentialSet(detail.cipher, ctx);
+      const entries = decryptCredentialSet(detail.cipher, await contextForCipher(detail.cipher));
       return textResult({
+        servedBy: servedBy(),
         name: detail.name,
         description: detail.description || "",
         projectTags: projectTagsOf(detail),
@@ -230,6 +287,18 @@ function readBody(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
+/** Identity headers on the authorised GET answer, read by probes and the status bar. */
+function identityHeaders(): Record<string, string> {
+  const s = getModeState();
+  return {
+    "X-Anamnesis-App": identity.app,
+    "X-Anamnesis-Ide": encodeURIComponent(identity.label),
+    "X-Anamnesis-Pid": String(process.pid),
+    "X-Anamnesis-Mode": s.mode,
+    "X-Anamnesis-Reason": s.reason ?? "",
+  };
+}
+
 function listen(port: number, token: string): Promise<http.Server> {
   return new Promise((resolve, reject) => {
     const server = http.createServer(async (req, res) => {
@@ -245,7 +314,7 @@ function listen(port: number, token: string): Promise<http.Server> {
         return;
       }
       if (req.method === "GET" || req.method === "DELETE") {
-        res.writeHead(405, { Allow: "POST" }).end("Method not allowed");
+        res.writeHead(405, { Allow: "POST", ...identityHeaders() }).end("Method not allowed");
         return;
       }
       if (req.method !== "POST") {
@@ -275,31 +344,40 @@ function listen(port: number, token: string): Promise<http.Server> {
     });
 
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve(server));
+    server.listen(port, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve(server);
+    });
   });
 }
 
-export function getCredentialsMcpInfo(): CredentialsMcpInfo | undefined {
-  return info;
+/** Bind `port`, or undefined when it is in use (or not bindable). */
+async function tryListen(port: number, token: string): Promise<http.Server | undefined> {
+  try {
+    return await listen(port, token);
+  } catch {
+    return undefined;
+  }
 }
 
+// ------------------------------------------------------------- shared state
+
 /**
- * Token and port are stored in ~/.anamnesis/credentials-mcp.json (mode 0600),
- * shared by every VS Code and Cursor window. VS Code and Cursor have separate
- * SecretStorage, so a per-app token would make them overwrite each other's
- * entry in the shared ~/.claude.json. A stable value also means MCP clients
- * that loaded their config before this window started keep working.
+ * ~/.anamnesis/credentials-mcp.json (mode 0600), shared by every VS Code and
+ * Cursor window: one bearer token for all gateways, plus the port each IDE app
+ * last used. A stable token means MCP clients that loaded their config before
+ * this window started keep working.
  */
 const STATE_DIR = path.join(os.homedir(), ".anamnesis");
-const STATE_FILE = path.join(STATE_DIR, "credentials-mcp.json");
-const TAKEOVER_INTERVAL_MS = 30_000;
-
-let starting: Promise<CredentialsMcpInfo> | undefined;
-let takeoverTimer: NodeJS.Timeout | undefined;
+const STATE_FILE_NAME = "credentials-mcp.json";
+const STATE_FILE = path.join(STATE_DIR, STATE_FILE_NAME);
 
 interface SharedState {
   token: string;
-  port?: number;
+  /** App id -> port of that app's gateway. */
+  ports?: Record<string, number>;
+  /** Touched when an owner releases a port, so waiting windows take over at once. */
+  releasedAt?: number;
 }
 
 function readSharedState(): SharedState | undefined {
@@ -321,6 +399,18 @@ function writeSharedState(state: SharedState): void {
   fs.renameSync(tmp, STATE_FILE);
 }
 
+function updateSharedState(change: (state: SharedState) => void): void {
+  try {
+    const state = readSharedState();
+    if (!state) return;
+    change(state);
+    delete (state as { port?: number }).port; // pre-1.4.13 single shared port
+    writeSharedState(state);
+  } catch {
+    // best effort
+  }
+}
+
 function loadOrCreateToken(): string {
   const existing = readSharedState();
   if (existing) {
@@ -339,91 +429,261 @@ function loadOrCreateToken(): string {
   }
 }
 
-function preferredPort(): number {
-  const saved = readSharedState()?.port;
-  return typeof saved === "number" && saved >= DEFAULT_PORT && saved < DEFAULT_PORT + PORT_RANGE
-    ? saved
-    : DEFAULT_PORT;
+function rememberAppPort(port: number): void {
+  if (readSharedState()?.ports?.[identity.app] === port) return;
+  updateSharedState((s) => {
+    s.ports = { ...(s.ports ?? {}), [identity.app]: port };
+  });
 }
 
-function rememberPort(token: string, port: number): void {
-  try {
-    if (readSharedState()?.port !== port) {
-      writeSharedState({ token, port });
-    }
-  } catch {
-    // best effort
-  }
+// -------------------------------------------------------------------- probes
+
+export interface GatewayPeer {
+  app: string;
+  ide: string;
+  pid: number;
+  mode: string;
+  reason?: string;
 }
 
-/** True when another Anamnesis window already serves this token on `port`. */
-function probeOwnServer(port: number, token: string): Promise<boolean> {
+type Probe =
+  | { kind: "ours"; peer: GatewayPeer }
+  /** Accepted the connection but did not answer in time: a busy extension host. */
+  | { kind: "busy" }
+  /** Something else (another program, or a pre-1.4.13 gateway) holds the port. */
+  | { kind: "foreign" }
+  | { kind: "free" };
+
+function probeOnce(port: number, token: string, timeoutMs: number): Promise<Probe> {
   return new Promise((resolve) => {
+    let connected = false;
+    let settled = false;
+    const done = (p: Probe) => {
+      if (!settled) {
+        settled = true;
+        resolve(p);
+      }
+    };
     const req = http.request(
-      { host: "127.0.0.1", port, path: "/mcp", method: "GET", timeout: 1500,
+      { host: "127.0.0.1", port, path: "/mcp", method: "GET", agent: false,
         headers: { Authorization: `Bearer ${token}` } },
       (res) => {
         res.resume();
-        // Our server answers an authorised GET with 405; anything else is not us.
-        resolve(res.statusCode === 405);
+        const h = res.headers;
+        const app = h["x-anamnesis-app"];
+        if (res.statusCode === 405 && typeof app === "string" && app) {
+          done({
+            kind: "ours",
+            peer: {
+              app,
+              ide: decodeURIComponent(String(h["x-anamnesis-ide"] ?? app)),
+              pid: Number(h["x-anamnesis-pid"]) || 0,
+              mode: String(h["x-anamnesis-mode"] ?? ""),
+              reason: String(h["x-anamnesis-reason"] ?? "") || undefined,
+            },
+          });
+        } else {
+          done({ kind: "foreign" });
+        }
       }
     );
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve(false));
+    req.on("socket", (socket) => socket.once("connect", () => { connected = true; }));
+    req.setTimeout(timeoutMs, () => {
+      done(connected ? { kind: "busy" } : { kind: "foreign" });
+      req.destroy();
+    });
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      done(err.code === "ECONNREFUSED" ? { kind: "free" } : connected ? { kind: "busy" } : { kind: "foreign" });
+    });
     req.end();
   });
 }
 
-function makeInfo(port: number, token: string): CredentialsMcpInfo {
-  return { port, token, url: `http://127.0.0.1:${port}/mcp`, graphUrl: `http://127.0.0.1:${port}/graph/mcp` };
+/** Probe with one retry when the owner is busy, so a slow host is not mistaken for a stranger. */
+async function probePort(port: number, token: string): Promise<Probe> {
+  const first = await probeOnce(port, token, PROBE_TIMEOUT_MS);
+  return first.kind === "busy" ? probeOnce(port, token, PROBE_TIMEOUT_MS) : first;
 }
 
-/**
- * While another window hosts the server, retry binding the shared port so the
- * endpoint survives that window closing.
- */
-function scheduleTakeover(port: number, token: string): void {
-  if (takeoverTimer) return;
-  takeoverTimer = setInterval(async () => {
-    if (httpServer) {
-      clearInterval(takeoverTimer);
-      takeoverTimer = undefined;
+// --------------------------------------------------------------------- slots
+
+interface Slot {
+  port?: number;
+  /** Set when this window owns the listener; otherwise another window serves the port. */
+  server?: http.Server;
+}
+
+const appSlot: Slot = {};
+const sharedSlot: Slot = { port: SHARED_PORT };
+/** The shared port is held by another program: Claude Code falls back to this app's port. */
+let sharedUnavailable = false;
+let token: string | undefined;
+let starting: Promise<CredentialsMcpInfo> | undefined;
+
+function endpoint(port: number): GatewayEndpoint {
+  return { port, url: `http://127.0.0.1:${port}/mcp`, graphUrl: `http://127.0.0.1:${port}/graph/mcp` };
+}
+
+function currentInfo(): CredentialsMcpInfo | undefined {
+  if (!token || appSlot.port === undefined) return undefined;
+  return {
+    ...endpoint(appSlot.port),
+    app: identity.app,
+    token,
+    shared: sharedUnavailable ? undefined : endpoint(SHARED_PORT),
+  };
+}
+
+export function getCredentialsMcpInfo(): CredentialsMcpInfo | undefined {
+  return currentInfo();
+}
+
+function appPortOrder(): { order: number[]; remembered?: number } {
+  const ports = readSharedState()?.ports ?? {};
+  const inRange = (p: unknown): p is number =>
+    typeof p === "number" && p >= APP_PORT_MIN && p < APP_PORT_MIN + APP_PORT_COUNT;
+  const remembered = inRange(ports[identity.app]) ? ports[identity.app] : undefined;
+  const otherApps = new Set(Object.entries(ports).filter(([a]) => a !== identity.app).map(([, p]) => p));
+  const all = Array.from({ length: APP_PORT_COUNT }, (_, i) => APP_PORT_MIN + i);
+  const offset = DEFAULT_APP_OFFSET[identity.app];
+  const fallback = offset !== undefined && !otherApps.has(APP_PORT_MIN + offset) ? APP_PORT_MIN + offset : undefined;
+  const preferred = remembered ?? fallback;
+  const order = [
+    ...(preferred !== undefined ? [preferred] : []),
+    ...all.filter((p) => !otherApps.has(p)),
+    ...all.filter((p) => otherApps.has(p)),
+  ];
+  return { order: [...new Set(order)], remembered };
+}
+
+/** Own this app's port, or follow another window of the same app that owns it. */
+async function claimAppSlot(tok: string): Promise<void> {
+  const { order, remembered } = appPortOrder();
+  for (const port of order) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const server = await tryListen(port, tok);
+      if (server) {
+        appSlot.port = port;
+        appSlot.server = server;
+        rememberAppPort(port);
+        return;
+      }
+      const probe = await probePort(port, tok);
+      if (probe.kind === "ours" && probe.peer.app === identity.app) {
+        appSlot.port = port; // another window of this app serves it
+        return;
+      }
+      if (probe.kind === "busy" && port === remembered) {
+        appSlot.port = port; // our app's port, owner too busy to answer: never start a second one
+        return;
+      }
+      if (probe.kind !== "free") break; // another app or program: next port
+      // Freed between bind and probe (owner just closed): try this port again.
+    }
+  }
+  throw new Error(
+    `Could not bind the local Anamnesis MCP gateway on ports ${APP_PORT_MIN}-${APP_PORT_MIN + APP_PORT_COUNT - 1}.`
+  );
+}
+
+/** Serve Claude Code's shared port unless another Anamnesis window already does. */
+async function claimSharedSlot(tok: string): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const server = await tryListen(SHARED_PORT, tok);
+    if (server) {
+      sharedSlot.server = server;
+      sharedUnavailable = false;
       return;
     }
-    if (await probeOwnServer(port, token)) {
-      return; // still served by the other window
+    const probe = await probePort(SHARED_PORT, tok);
+    if (probe.kind !== "free") {
+      sharedUnavailable = probe.kind === "foreign";
+      return;
     }
-    try {
-      httpServer = await listen(port, token);
-      info = makeInfo(port, token);
-      clearInterval(takeoverTimer);
-      takeoverTimer = undefined;
-    } catch {
-      // Port held by something else; keep waiting.
-    }
-  }, TAKEOVER_INTERVAL_MS);
-  takeoverTimer.unref?.();
+  }
 }
 
-export async function stopCredentialsMcpServer(): Promise<void> {
-  await resetCloudClient();
-  if (takeoverTimer) {
-    clearInterval(takeoverTimer);
-    takeoverTimer = undefined;
+// ------------------------------------------------------------------ takeover
+
+let pollTimer: NodeJS.Timeout | undefined;
+let watcher: fs.FSWatcher | undefined;
+let debounce: NodeJS.Timeout | undefined;
+let ticking = false;
+
+/**
+ * While another window owns a port, take it over as soon as that window lets go:
+ * owners touch the state file on release (seen through fs.watch), and a slow poll
+ * catches owners that crashed.
+ */
+function startTakeoverWatch(): void {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => void takeoverTick(), TAKEOVER_POLL_MS);
+  pollTimer.unref?.();
+  try {
+    watcher = fs.watch(STATE_DIR, (_event, file) => {
+      if (file && !String(file).startsWith(STATE_FILE_NAME)) return;
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(() => void takeoverTick(), 150);
+      debounce.unref?.();
+    });
+    watcher.unref?.();
+  } catch {
+    // polling only
   }
-  const current = httpServer;
-  httpServer = undefined;
-  info = undefined;
-  if (!current) return;
-  await new Promise<void>((resolve) => current.close(() => resolve()));
 }
+
+function stopTakeoverWatch(): void {
+  if (pollTimer) clearInterval(pollTimer);
+  if (debounce) clearTimeout(debounce);
+  watcher?.close();
+  pollTimer = undefined;
+  debounce = undefined;
+  watcher = undefined;
+}
+
+async function takeoverTick(): Promise<void> {
+  if (ticking || !token) return;
+  ticking = true;
+  try {
+    if (appSlot.port !== undefined && !appSlot.server) {
+      const probe = await probeOnce(appSlot.port, token, PROBE_TIMEOUT_MS);
+      if (probe.kind === "free") {
+        const server = await tryListen(appSlot.port, token);
+        if (server) {
+          appSlot.server = server;
+          rememberAppPort(appSlot.port);
+        }
+      }
+    }
+    if (!sharedSlot.server) {
+      const probe = await probeOnce(SHARED_PORT, token, PROBE_TIMEOUT_MS);
+      if (probe.kind === "free") {
+        const server = await tryListen(SHARED_PORT, token);
+        if (server) {
+          sharedSlot.server = server;
+          sharedUnavailable = false;
+        }
+      } else if (probe.kind !== "busy") {
+        sharedUnavailable = probe.kind === "foreign";
+      }
+    }
+    if (appSlot.server && sharedSlot.server) {
+      stopTakeoverWatch();
+    }
+  } finally {
+    ticking = false;
+  }
+}
+
+// ------------------------------------------------------------- start / stop
 
 export function startCredentialsMcpServer(): Promise<CredentialsMcpInfo> {
-  if (info) {
-    return Promise.resolve(info);
+  const ready = currentInfo();
+  if (ready) {
+    return Promise.resolve(ready);
   }
   // Concurrent callers (activate + auto-sync) share one start, so only one
-  // server is bound and one token is written to the MCP configs.
+  // listener per slot is bound.
   if (!starting) {
     starting = doStart().finally(() => {
       starting = undefined;
@@ -433,29 +693,82 @@ export function startCredentialsMcpServer(): Promise<CredentialsMcpInfo> {
 }
 
 async function doStart(): Promise<CredentialsMcpInfo> {
-  const token = loadOrCreateToken();
-  const first = preferredPort();
-  const order = [first, ...Array.from({ length: PORT_RANGE }, (_, i) => DEFAULT_PORT + i).filter((p) => p !== first)];
-  let lastError: unknown;
-  for (const port of order) {
-    try {
-      httpServer = await listen(port, token);
-      info = makeInfo(port, token);
-      rememberPort(token, port);
-      return info;
-    } catch (err) {
-      lastError = err;
-      if (await probeOwnServer(port, token)) {
-        // Another VS Code / Cursor window already serves the same token here.
-        info = makeInfo(port, token);
-        scheduleTakeover(port, token);
-        return info;
-      }
-    }
+  const tok = loadOrCreateToken();
+  await claimAppSlot(tok);
+  await claimSharedSlot(tok);
+  token = tok;
+  if (!appSlot.server || !sharedSlot.server) {
+    startTakeoverWatch();
   }
-  throw new Error(
-    `Could not bind the local credentials MCP server near port ${DEFAULT_PORT}: ${
-      lastError instanceof Error ? lastError.message : lastError
-    }`
-  );
+  return currentInfo()!;
+}
+
+async function closeServer(server: http.Server): Promise<void> {
+  server.closeAllConnections?.();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+export async function stopCredentialsMcpServer(): Promise<void> {
+  await resetCloudClient();
+  stopTakeoverWatch();
+  const owned = [appSlot.server, sharedSlot.server].filter((s): s is http.Server => !!s);
+  appSlot.server = undefined;
+  appSlot.port = undefined;
+  sharedSlot.server = undefined;
+  sharedUnavailable = false;
+  token = undefined;
+  await Promise.all(owned.map(closeServer));
+  if (owned.length) {
+    // Wake the windows waiting for these ports.
+    updateSharedState((s) => {
+      s.releasedAt = Date.now();
+    });
+  }
+}
+
+// -------------------------------------------------------------------- health
+
+export type SlotRole = "owner" | "follower" | "unavailable" | "down";
+
+export interface GatewayHealth {
+  identity: GatewayIdentity;
+  /** This IDE app's gateway (its own agents). */
+  app: { port?: number; role: SlotRole; peer?: GatewayPeer };
+  /** Claude Code's shared gateway. */
+  shared: { port: number; role: SlotRole; peer?: GatewayPeer };
+}
+
+function roleOf(probe: Probe, owned: boolean, expectApp?: string): { role: SlotRole; peer?: GatewayPeer } {
+  switch (probe.kind) {
+    case "ours":
+      if (expectApp && probe.peer.app !== expectApp) return { role: "down", peer: probe.peer };
+      return { role: owned ? "owner" : "follower", peer: probe.peer };
+    case "busy":
+      return { role: owned ? "owner" : "follower" };
+    case "foreign":
+      return { role: "unavailable" };
+    default:
+      return { role: "down" };
+  }
+}
+
+/** Probe both endpoints over HTTP, the way agents reach them. */
+export async function checkGatewayHealth(): Promise<GatewayHealth> {
+  const tok = token;
+  const appPort = appSlot.port;
+  if (!tok || appPort === undefined) {
+    return { identity, app: { role: "down" }, shared: { port: SHARED_PORT, role: "down" } };
+  }
+  const [a, s] = await Promise.all([
+    probeOnce(appPort, tok, HEALTH_TIMEOUT_MS),
+    probeOnce(SHARED_PORT, tok, HEALTH_TIMEOUT_MS),
+  ]);
+  if (a.kind === "free" || s.kind === "free") {
+    void takeoverTick(); // an owner vanished: take over now rather than at the next poll
+  }
+  return {
+    identity,
+    app: { port: appPort, ...roleOf(a, !!appSlot.server, identity.app) },
+    shared: { port: SHARED_PORT, ...roleOf(s, !!sharedSlot.server) },
+  };
 }

@@ -140,14 +140,14 @@ export class SettingsPanel {
         this._panel.webview.postMessage({
           type: "installResult",
           ok: true,
-          ideLabel: [res.ideLabel, ...res.otherIdes].join(", "),
+          ideLabel: res.ideLabel,
           mcpPath: res.mcpPath,
           skillPath: res.skillPath,
           claudeMcpPath: res.claudeCode?.configPath,
           claudeSkillPath: res.claudeCode?.skillPath,
           claudeError: res.claudeCodeError,
         });
-        const targets = [res.ideLabel, ...res.otherIdes, ...(res.claudeCode ? ["Claude Code"] : [])].join(", ");
+        const targets = [res.ideLabel, ...(res.claudeCode ? ["Claude Code"] : [])].join(", ");
         const reload = await vscode.window.showInformationMessage(
           `Anamnesis: MCP and skill installed for ${targets}. Reload the window so the IDE picks them up (in Claude Code, run /mcp to reconnect).`,
           "Reload Window"

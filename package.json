@@ -201,6 +201,16 @@
         "icon": "$(plug)"
       },
       {
+        "command": "anamnesis.showStatus",
+        "title": "Anamnesis: Show Status (Cloud and MCP Tools)",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "anamnesis.restartMcpGateway",
+        "title": "Anamnesis: Restart MCP Gateway",
+        "icon": "$(debug-restart)"
+      },
+      {
         "command": "anamnesis.syncLocalData",
         "title": "Anamnesis: Upload Local Data to Cloud",
         "icon": "$(cloud-upload)"

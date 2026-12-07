@@ -25,7 +25,7 @@ A VS Code extension that builds, uploads, and visualizes **Anamnesis knowledge g
 
 ## Local mode (offline / no credentials)
 
-Every feature also works without Anamnesis Cloud: when the Client Id / Secret Key are not set, when the cloud is unreachable (for example blocked by a VPN), or when the cloud rejects the credentials. The status bar shows **Anamnesis: Local** with the number of items waiting to upload; click it to re-check the connection.
+Every feature also works without Anamnesis Cloud: when the Client Id / Secret Key are not set, when the cloud is unreachable (for example blocked by a VPN), or when the cloud rejects the credentials. The status bar (bottom right) shows **Anamnesis: Local** with the number of items waiting to upload; click it to re-check the connection.
 
 | Feature | Stored locally in `~/.anamnesis/local/` |
 |---------|------------------------------------------|
@@ -183,6 +183,25 @@ The installed skill treats these sentences as that workflow:
 | Visual Studio Code | User `mcp.json` (for example `~/Library/Application Support/Code/User/mcp.json` on macOS) | `~/.copilot/skills/anamnesis/SKILL.md` |
 
 The settings page shows the detected IDE and those two paths before you install.
+
+Claude Code (`~/.claude.json`, `~/.claude/skills/anamnesis/SKILL.md`) is written too when it is present.
+
+### One MCP gateway per IDE
+
+Each IDE app runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE are always answered with that IDE's Anamnesis settings and connection. Windows of the same IDE share one gateway. Claude Code reads one user-wide config, so it uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes the port over within about a second. All gateways share one bearer token in `~/.anamnesis/credentials-mcp.json` (0600).
+
+Credential tool results include `servedBy` (`ide`, `mode`). When a gateway is in local mode and a set is not stored on this machine, `get_credentials` says so instead of only reporting that the set does not exist.
+
+### Status bar
+
+Two items at the bottom right of each IDE:
+
+| Item | Green | Yellow | Red |
+|------|-------|--------|-----|
+| **Anamnesis Cloud** | Connected to Anamnesis Cloud | Local mode: no credentials or cloud unreachable | Cloud rejected the Client Id / Secret Key |
+| **MCP** | This IDE's MCP tools are running and answer from the cloud | Running, but answering from the local store | Gateway not running |
+
+Hover either item for a table of every service (cloud connection, sidebar data, `anamnesis`, `anamnesis-credentials`, Claude Code's shared gateway), whether it is served by the cloud or locally, and which IDE window serves it. Click **MCP** for the same list plus **Restart MCP Gateway**, **Check Cloud Connection** and **Install MCP & Skill**.
 
 ## Quick start
 
