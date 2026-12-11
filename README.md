@@ -4,6 +4,7 @@ A VS Code extension that builds, uploads, and visualizes **Anamnesis knowledge g
 
 ## What's new
 
+- **Build with AI** — A **Build** button on an AI Context opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with your choice of model, effort, context, fast and mode, and with the prompt already typed in. You review it and send.
 - **AI Context versions** — Every save (MCP, IDE or web) creates a new version, and the newest 10 are kept. Expand a record to see its versions. Compare any two side by side (text diff or rendered with Mermaid), and restore an older one as the new latest version. MCP saves **merge** into the latest version by default, and agents can read and compare older versions.
 - **Token counts** — AI Context rows show an input-token estimate (`≈12.4k tokens`) instead of a text preview, so you can pick a model that fits.
 - **Account panel and filters** — A new **Account** panel shows who is signed in, the API key, cloud / local status and this IDE's MCP gateway, with a **MCP Tools & Skills** popup. Every sidebar view has a **Filter** box, and **Projects** is now **Knowledge Graphs**.
@@ -169,6 +170,23 @@ Every change of the text is saved as a **new version**, whether it comes from an
 - **Compare** opens VS Code's side-by-side **diff editor** for two versions. **Compare Rendered Side by Side** shows both rendered (tables, Mermaid) with synced scrolling, and lets you switch either side to another version.
 - **Restore as New Version** copies an older version's text into a new latest version. Nothing is deleted.
 - **Editing** is based on the version you opened. If someone saved a newer version meanwhile, you can **Compare** it with your text or **Save as new version** anyway.
+
+### Build with AI
+
+Open an AI Context (or a version of it) and press **Build**, or right-click a record or version → **Build with AI…**. The **Build** popup lets you pick where to build and how:
+
+| Harness | Where | What is applied | How it opens |
+|---|---|---|---|
+| **Claude Code** | Cursor, VS Code | Model, effort (low … max), start mode (plan, accept edits, auto), **Ultracode** | **Terminal** (default): the Claude Code CLI starts with those settings and the prompt is typed into its input box. **Chat panel**: a new Claude Code session with the prompt typed in; choose model and effort in the panel. |
+| **Cursor** | Cursor | Mode (Agent / Plan / Ask), model and that model's own **Context**, **Effort** and **Fast** settings | A new Cursor chat with the prompt typed in. Cursor first asks "Create chat with prompt". The model you pick also becomes Cursor's default for new chats. |
+| **GitHub Copilot** | VS Code | Mode, model, effort | A new Copilot chat with the prompt typed in. An effort is applied through a user-level custom agent **Anamnesis Build** (in your VS Code user prompts folder). |
+| **Codex** | VS Code (and Cursor when installed) | Model and that model's reasoning efforts | **Terminal** (default): the Codex CLI starts with those settings and the prompt is typed in. **Codex sidebar**: the prompt goes to the clipboard. |
+
+- The prompt tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the folder you choose. You can edit the "What to do" text and the prompt itself before opening. Codex has no Anamnesis MCP server, so for Codex the AI Context is saved to a temporary file that the prompt points to.
+- Nothing is sent: you review the prompt and press Enter / Send yourself.
+- If a CLI first shows a setup or "trust this folder" screen (the first time you use the Claude Code or Codex terminal in a folder), the prompt goes to the clipboard instead, with a note to paste it once you've answered.
+- Cursor's model list and the Cursor, Claude Code and Codex hooks used here are internal to those tools and may change with their updates. When one is missing, Build opens the chat and puts the prompt on the clipboard.
+- Settings: `anamnesis.build.terminalPasteDelayMs` (wait before typing into a terminal CLI, default 2500 ms), `anamnesis.build.defaultInstructions` (default "What to do" text). Your last choices are remembered per harness.
 
 After **Install MCP & Skill**, the **anamnesis** MCP server exposes:
 

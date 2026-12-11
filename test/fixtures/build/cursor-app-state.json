@@ -1,0 +1,216 @@
+{
+ "availableDefaultModels2": [
+  {
+   "name": "default",
+   "clientDisplayName": "Auto",
+   "supportsAgent": true,
+   "supportsPlanMode": true,
+   "parameterDefinitions": []
+  },
+  {
+   "name": "composer-2.5",
+   "clientDisplayName": "Composer 2.5",
+   "supportsAgent": true,
+   "supportsPlanMode": true,
+   "parameterDefinitions": [
+    {
+     "id": "fast",
+     "name": "Fast",
+     "markdownTooltip": "Significantly faster but consumes more usage",
+     "parameterType": {
+      "booleanParameter": {
+       "values": [
+        {
+         "value": "false"
+        },
+        {
+         "value": "true",
+         "displayName": "Fast",
+         "increasesModelCost": true
+        }
+       ]
+      }
+     },
+     "isCycleableByHotkey": true
+    }
+   ]
+  },
+  {
+   "name": "claude-opus-5-5",
+   "clientDisplayName": "Claude Opus 5.5",
+   "supportsAgent": true,
+   "supportsPlanMode": true,
+   "parameterDefinitions": [
+    {
+     "id": "context",
+     "name": "Context",
+     "markdownTooltip": "Context size the model has available.",
+     "parameterType": {
+      "enumParameter": {
+       "values": [
+        {
+         "value": "300k",
+         "displayName": "300K",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "1m",
+         "displayName": "1M",
+         "increasesModelCost": true,
+         "modelPickerBadges": []
+        }
+       ]
+      }
+     }
+    },
+    {
+     "id": "effort",
+     "name": "Effort",
+     "markdownTooltip": "Effort the model uses to generate its response.",
+     "parameterType": {
+      "enumParameter": {
+       "values": [
+        {
+         "value": "low",
+         "displayName": "Low",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "medium",
+         "displayName": "Medium",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "high",
+         "displayName": "High",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "xhigh",
+         "displayName": "Extra High",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "max",
+         "displayName": "Max",
+         "modelPickerBadges": []
+        }
+       ]
+      }
+     },
+     "isCycleableByHotkey": true
+    },
+    {
+     "id": "fast",
+     "name": "Fast",
+     "markdownTooltip": "2x more expensive, but significantly faster speeds.",
+     "parameterType": {
+      "booleanParameter": {
+       "values": [
+        {
+         "value": "false"
+        },
+        {
+         "value": "true",
+         "displayName": "Fast",
+         "increasesModelCost": true
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "gpt-5.3-codex",
+   "clientDisplayName": "Codex 5.3",
+   "supportsAgent": true,
+   "supportsPlanMode": true,
+   "parameterDefinitions": [
+    {
+     "id": "reasoning",
+     "name": "Reasoning",
+     "markdownTooltip": "Reasoning effort the model uses to generate its response.",
+     "parameterType": {
+      "enumParameter": {
+       "values": [
+        {
+         "value": "low",
+         "displayName": "Low",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "medium",
+         "displayName": "Medium",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "high",
+         "displayName": "High",
+         "modelPickerBadges": []
+        },
+        {
+         "value": "extra-high",
+         "displayName": "Extra High",
+         "modelPickerBadges": []
+        }
+       ]
+      }
+     },
+     "isCycleableByHotkey": true
+    },
+    {
+     "id": "fast",
+     "name": "Fast",
+     "markdownTooltip": "2x more expensive, but faster speeds.",
+     "parameterType": {
+      "booleanParameter": {
+       "values": [
+        {
+         "value": "false"
+        },
+        {
+         "value": "true",
+         "displayName": "Fast",
+         "increasesModelCost": true
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "no-agent-model",
+   "clientDisplayName": "X",
+   "supportsAgent": false
+  }
+ ],
+ "aiSettings": {
+  "modelConfig": {
+   "composer": {
+    "modelName": "claude-opus-5-5",
+    "maxMode": false,
+    "selectedModels": [
+     {
+      "modelId": "claude-opus-5-5",
+      "parameters": [
+       {
+        "id": "context",
+        "value": "1m"
+       },
+       {
+        "id": "effort",
+        "value": "max"
+       },
+       {
+        "id": "fast",
+        "value": "false"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

@@ -304,6 +304,11 @@
         "command": "anamnesis.openToolsAndSkills",
         "title": "Anamnesis: MCP Tools and Skills",
         "icon": "$(tools)"
+      },
+      {
+        "command": "anamnesis.buildAiContext",
+        "title": "Anamnesis: Build with AI…",
+        "icon": "$(rocket)"
       }
     ],
     "menus": {
@@ -549,6 +554,16 @@
           "command": "anamnesis.restoreAiContextVersion",
           "when": "view == anamnesis.aiContext && viewItem == aiContextVersion",
           "group": "3_restore@1"
+        },
+        {
+          "command": "anamnesis.buildAiContext",
+          "when": "view == anamnesis.aiContext && (viewItem == aiContext || viewItem =~ /^aiContextVersion/)",
+          "group": "0_build@1"
+        },
+        {
+          "command": "anamnesis.buildAiContext",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "inline@0"
         }
       ],
       "explorer/context": [
@@ -579,6 +594,10 @@
         },
         {
           "command": "anamnesis.restoreAiContextVersion",
+          "when": "false"
+        },
+        {
+          "command": "anamnesis.buildAiContext",
           "when": "false"
         }
       ]
@@ -618,6 +637,19 @@
           "type": "boolean",
           "default": true,
           "description": "When creating a knowledge graph, skip files and folders matched by the project's root .gitignore file."
+        },
+        "anamnesis.build.terminalPasteDelayMs": {
+          "type": "number",
+          "default": 2500,
+          "minimum": 500,
+          "maximum": 30000,
+          "description": "BUILD in a terminal (Claude Code, Codex): milliseconds to wait after the CLI starts before the prompt is typed into it. Raise it if the prompt arrives before the CLI is ready."
+        },
+        "anamnesis.build.defaultInstructions": {
+          "type": "string",
+          "default": "",
+          "editPresentation": "multilineText",
+          "description": "BUILD: default 'What to do' text added to the prompt. Empty uses the built-in text."
         }
       }
     }

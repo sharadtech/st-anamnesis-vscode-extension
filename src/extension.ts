@@ -8,6 +8,7 @@ import { CredentialsViewPanel } from "./credentialsViewPanel";
 import { AiContextPanel } from "./aiContextPanel";
 import { AccountSnapshot, AccountViewProvider } from "./accountView";
 import { ToolsPanel } from "./toolsPanel";
+import { BuildPanel } from "./build/buildPanel";
 import { TreeFilter } from "./treeFilter";
 import { tokenLabel, tokenTooltip } from "./contextTokens";
 import {
@@ -30,6 +31,7 @@ import {
   setCredentialSetLocked,
   fetchAiContexts,
   fetchAiContextVersions,
+  fetchAiContext,
   deleteAiContext,
   aiContextVersioningSupported,
   resetAiContextVersioningSupport,
@@ -589,6 +591,43 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration("anamnesis")) resetAiContextVersioningSupport();
     }),
     vscode.commands.registerCommand("anamnesis.openToolsAndSkills", () => ToolsPanel.show()),
+    // BUILD: open a new chat in Claude Code / Cursor / Copilot / Codex with the prompt typed in.
+    vscode.commands.registerCommand(
+      "anamnesis.buildAiContext",
+      (
+        item?:
+          | AiContextRecordTreeItem
+          | AiContextVersionTreeItem
+          | { recordId: string; projectName: string; version?: number; latestVersion?: number }
+      ) =>
+        withVersionErrors(async () => {
+          let recordId: string | undefined;
+          let projectName = "";
+          let version: number | undefined;
+          let latestVersion: number | undefined;
+          if (item instanceof AiContextVersionTreeItem) {
+            ({ recordId, projectName } = item);
+            version = item.version;
+            latestVersion = item.latest;
+          } else if (item instanceof AiContextRecordTreeItem) {
+            ({ recordId, projectName } = item);
+            version = latestVersion = Number(item.row.version) || 0;
+          } else if (item && typeof item === "object" && item.recordId) {
+            ({ recordId, projectName, version, latestVersion } = item);
+          }
+          if (!recordId) {
+            vscode.window.showWarningMessage("Anamnesis: open an AI Context record, then press Build.");
+            return;
+          }
+          if (!latestVersion) latestVersion = Number((await fetchAiContext(recordId)).version) || 0;
+          await BuildPanel.show(context, {
+            recordId,
+            projectName,
+            version: version || latestVersion,
+            latestVersion,
+          });
+        })
+    ),
     vscode.commands.registerCommand("anamnesis.viewAiContextVersion", async (item?: AiContextVersionTreeItem) => {
       if (!(item instanceof AiContextVersionTreeItem)) return;
       await AiContextPanel.createOrShow(context.extensionUri, item.recordId, "view", () => aiContextProvider.refresh(), item.version);

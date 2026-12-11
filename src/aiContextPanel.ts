@@ -32,6 +32,8 @@ export class AiContextPanel {
   /** Edit mode: version the editor text is based on (sent as baseVersion). */
   private _baseVersion: number | undefined;
   private _projectName = "";
+  /** Latest version of the record shown (for BUILD on an older version). */
+  private _latest = 0;
 
   private constructor(panel: vscode.WebviewPanel, recordId: string | undefined, mode: AiContextPanelMode) {
     this._panel = panel;
@@ -93,6 +95,7 @@ export class AiContextPanel {
       const projectName = row.projectName || "";
       this._projectName = projectName;
       const latest = Number(row.version) || 0;
+      this._latest = latest;
       const versioned = aiContextVersioningSupported(this._recordId) && latest > 0;
       if (this._mode === "view") {
         let context = row.context || "";
@@ -149,6 +152,14 @@ export class AiContextPanel {
     if (msg.type === "command" && this._recordId) {
       const target = { recordId: this._recordId, projectName: this._projectName, version: Number(msg.version) || undefined };
       switch (msg.command) {
+        case "build":
+          await vscode.commands.executeCommand("anamnesis.buildAiContext", {
+            recordId: this._recordId,
+            projectName: this._projectName,
+            version: target.version || this._latest,
+            latestVersion: this._latest,
+          });
+          return;
         case "edit":
           await vscode.commands.executeCommand("anamnesis.editAiContext", this._recordId);
           return;
@@ -327,6 +338,7 @@ function viewBody(): string {
       <span id="meta" class="sub"></span>
       <span class="actions">
         <button id="editBtn" class="secondary" hidden>Edit</button>
+        <button id="buildBtn" title="Build this AI Context with Claude Code, Cursor, GitHub Copilot or Codex">Build</button>
         <button id="historyBtn" class="secondary" hidden title="Pick two versions to compare side by side">Compare versions…</button>
         <button id="compareBtn" class="secondary" hidden title="Rendered side by side with the previous version">Compare rendered</button>
         <button id="restoreBtn" hidden title="Save this version's text as the new latest version">Restore this version</button>
@@ -370,6 +382,7 @@ function viewScript(mermaid: boolean): string {
       let version = 0;
       const cmd = (command) => vscode.postMessage({ type: "command", command: command, version: version });
       document.getElementById("editBtn").addEventListener("click", () => cmd("edit"));
+      document.getElementById("buildBtn").addEventListener("click", () => cmd("build"));
       document.getElementById("historyBtn").addEventListener("click", () => cmd("history"));
       document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
       document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
