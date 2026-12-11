@@ -10,6 +10,9 @@ import {
 import { tokenLabel } from "./contextTokens";
 import { parseTodos, summarizeTodos } from "./contextTodos";
 import { diffWithDraft, relativeTime } from "./aiContextVersions";
+import { browseFolder, planBuild, startBuild } from "./build/buildService";
+import type { BuildTarget } from "./build/types";
+import { ICONS } from "./icons";
 
 export type AiContextPanelMode = "view" | "edit";
 
@@ -23,6 +26,8 @@ const MERMAID_EXTENSION_IDS = [
 
 export class AiContextPanel {
   public static current: AiContextPanel | undefined;
+  /** Set on activation: BUILD remembers the Project Workspace per project in global state. */
+  public static extension: vscode.ExtensionContext | undefined;
   private readonly _panel: vscode.WebviewPanel;
   private readonly _disposables: vscode.Disposable[] = [];
   private _recordId: string | undefined;
@@ -35,6 +40,10 @@ export class AiContextPanel {
   private _projectName = "";
   /** Latest version of the record shown (for BUILD on an older version). */
   private _latest = 0;
+  /** Version shown in view mode. */
+  private _shown = 0;
+  /** Open the BUILD popup once the view is loaded (Build with AI… on a tree row). */
+  private _buildOnLoad = false;
 
   private constructor(panel: vscode.WebviewPanel, recordId: string | undefined, mode: AiContextPanelMode) {
     this._panel = panel;
@@ -53,7 +62,8 @@ export class AiContextPanel {
     recordId: string | undefined,
     mode: AiContextPanelMode,
     onSaved?: () => void,
-    version?: number
+    version?: number,
+    openBuild = false
   ): Promise<void> {
     const column = vscode.window.activeTextEditor
       ? vscode.ViewColumn.Two
@@ -63,6 +73,7 @@ export class AiContextPanel {
       AiContextPanel.current._mode = mode;
       AiContextPanel.current._onSaved = onSaved;
       AiContextPanel.current._version = version;
+      AiContextPanel.current._buildOnLoad = openBuild && mode === "view";
       AiContextPanel.current._panel.reveal(column);
       AiContextPanel.current._render(extensionUri);
       await AiContextPanel.current._load();
@@ -77,8 +88,38 @@ export class AiContextPanel {
     AiContextPanel.current = new AiContextPanel(panel, recordId, mode);
     AiContextPanel.current._onSaved = onSaved;
     AiContextPanel.current._version = version;
+    AiContextPanel.current._buildOnLoad = openBuild && mode === "view";
     AiContextPanel.current._render(extensionUri);
     await AiContextPanel.current._load();
+  }
+
+  private _buildTarget(): BuildTarget | undefined {
+    if (!this._recordId) return undefined;
+    return { recordId: this._recordId, projectName: this._projectName, version: this._shown || this._latest, latestVersion: this._latest };
+  }
+
+  /** BUILD popup: the defaults from Anamnesis Settings → Build, and the Project Workspace to confirm. */
+  private async _openBuild(): Promise<void> {
+    const target = this._buildTarget();
+    const ext = AiContextPanel.extension;
+    if (!target || !ext) return;
+    this._panel.webview.postMessage({ type: "buildOpen", title: `Build ${target.projectName} v${target.version}` });
+    try {
+      const plan = await planBuild(ext, target);
+      this._panel.webview.postMessage({
+        type: "buildPlan",
+        summary: plan.summary,
+        note: plan.note,
+        canStart: !!plan.harness,
+        folder: plan.folder,
+        todos: plan.todos
+          ? `TODO list: ${plan.todos.completed} of ${plan.todos.total} completed. The build keeps it updated, so an interrupted build resumes where it stopped.`
+          : "",
+        older: target.version !== target.latestVersion ? `Builds v${target.version}; the latest is v${target.latestVersion}.` : "",
+      });
+    } catch (err) {
+      this._panel.webview.postMessage({ type: "buildStatus", error: true, detail: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   private async _load(): Promise<void> {
@@ -110,6 +151,7 @@ export class AiContextPanel {
           tokens = v.tokens;
           info = [v.createdAt ? `saved ${relativeTime(v.createdAt)}` : "", v.changeSummary].filter(Boolean).join(" · ");
         }
+        this._shown = shown;
         this._panel.title = shown && shown !== latest ? `${projectName} v${shown}` : projectName || "AI Context";
         const rendered = renderMarkdown(context);
         this._panel.webview.postMessage({
@@ -130,6 +172,10 @@ export class AiContextPanel {
           mermaid: rendered.hasMermaid && mermaidExtensionInstalled(),
           mermaidSkipped: rendered.hasMermaid && !mermaidExtensionInstalled(),
         });
+        if (this._buildOnLoad) {
+          this._buildOnLoad = false;
+          await this._openBuild();
+        }
         return;
       }
       this._panel.title = `Edit ${projectName || "AI Context"}`;
@@ -159,13 +205,31 @@ export class AiContextPanel {
       const target = { recordId: this._recordId, projectName: this._projectName, version: Number(msg.version) || undefined };
       switch (msg.command) {
         case "build":
-          await vscode.commands.executeCommand("anamnesis.buildAiContext", {
-            recordId: this._recordId,
-            projectName: this._projectName,
-            version: target.version || this._latest,
-            latestVersion: this._latest,
-          });
+          await this._openBuild();
           return;
+        case "buildDefaults":
+          await vscode.commands.executeCommand("anamnesis.openSettings", "build");
+          return;
+        case "buildBrowse": {
+          const t = this._buildTarget();
+          const folder = t ? await browseFolder(t, String(msg.folder ?? "")) : undefined;
+          if (folder) this._panel.webview.postMessage({ type: "buildFolder", folder });
+          return;
+        }
+        case "buildStart": {
+          const t = this._buildTarget();
+          const ext = AiContextPanel.extension;
+          if (!t || !ext) return;
+          this._panel.webview.postMessage({ type: "buildStatus", running: true, detail: "Opening…" });
+          try {
+            const result = await startBuild(ext, t, String(msg.folder ?? ""));
+            this._panel.webview.postMessage({ type: "buildStatus", done: true });
+            void vscode.window.showInformationMessage(`Anamnesis: ${result.message}`);
+          } catch (err) {
+            this._panel.webview.postMessage({ type: "buildStatus", error: true, detail: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
         case "edit":
           await vscode.commands.executeCommand("anamnesis.editAiContext", this._recordId);
           return;
@@ -312,8 +376,32 @@ export class AiContextPanel {
     .mermaid { margin: 12px 0; }
     .metaRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -6px 0 16px; }
     .metaRow .sub { margin: 0 auto 0 0; }
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 2px; flex-wrap: wrap; }
     button[hidden] { display: none; }
+    button.icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 4px;
+      background: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); }
+    button.icon:hover { background: var(--vscode-toolbar-hoverBackground, rgba(127,127,127,0.2)); }
+    button.icon:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    button.icon.primary { color: var(--vscode-button-background); }
+    button.icon svg { width: 16px; height: 16px; }
+    .dlg-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 10; }
+    .dlg-backdrop[hidden] { display: none; }
+    .dlg { width: min(520px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px 18px; border-radius: 6px;
+      background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border, #444)); box-shadow: 0 6px 24px var(--vscode-widget-shadow, rgba(0,0,0,0.4)); }
+    .dlg h2 { font-size: 15px; margin: 0 0 6px; }
+    .dlg .sum { color: var(--vscode-descriptionForeground); font-size: 12px; }
+    .dlg .sum a { color: var(--vscode-textLink-foreground); cursor: pointer; margin-left: 6px; white-space: nowrap; }
+    .dlg .dnote { font-size: 12px; margin-top: 6px; color: var(--vscode-editorWarning-foreground, #c90); }
+    .dlg .dnote:empty, .dlg .hint:empty { display: none; }
+    .dlg label { margin: 14px 0 4px; }
+    .dlg .browse { display: flex; gap: 6px; }
+    .dlg .browse input { flex: 1; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; }
+    .dlg .browse button { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+    .dlg .hint { color: var(--vscode-descriptionForeground); font-size: 11px; margin-top: 6px; }
+    .dlg .row { align-items: center; }
+    .dlg .dstatus { font-size: 12px; margin-left: 4px; }
+    .dlg .dstatus.err { color: var(--vscode-errorForeground); }
   </style>
   ${mermaidScript}
 </head>
@@ -342,16 +430,40 @@ function viewBody(): string {
   return `<h1 id="title"></h1>
     <div class="metaRow">
       <span id="meta" class="sub"></span>
-      <span class="actions">
-        <button id="editBtn" class="secondary" hidden>Edit</button>
-        <button id="buildBtn" title="Build this AI Context with Claude Code, Cursor, GitHub Copilot or Codex">Build</button>
-        <button id="historyBtn" class="secondary" hidden title="Pick two versions to compare side by side">Compare versions…</button>
-        <button id="compareBtn" class="secondary" hidden title="Rendered side by side with the previous version">Compare rendered</button>
-        <button id="restoreBtn" hidden title="Save this version's text as the new latest version">Restore this version</button>
+      <span class="actions" role="toolbar" aria-label="AI Context actions">
+        ${iconButton("editBtn", "edit", "Edit", true)}
+        ${iconButton("buildBtn", "build", "Build: open a new chat with Claude Code, Cursor, GitHub Copilot or Codex", false, "primary")}
+        ${iconButton("historyBtn", "history", "Compare versions…", true)}
+        ${iconButton("compareBtn", "compare", "Compare rendered with the previous version", true)}
+        ${iconButton("restoreBtn", "restore", "Restore this version (saves its text as the new latest version)", true)}
       </span>
     </div>
     <div id="md" class="md"></div>
-    <div id="note" class="note"></div>`;
+    <div id="note" class="note"></div>
+    <div id="buildDlg" class="dlg-backdrop" hidden>
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+        <h2 id="dlgTitle">Build</h2>
+        <div class="sum"><span id="dlgSummary">Loading…</span><a id="dlgDefaults" title="Anamnesis Settings → Build">Change defaults</a></div>
+        <div id="dlgNote" class="dnote"></div>
+        <label for="dlgFolder">Project Workspace</label>
+        <div class="browse">
+          <input id="dlgFolder" type="text" spellcheck="false" placeholder="Folder to build in (empty: the current workspace)" />
+          <button id="dlgBrowse" class="secondary" title="Choose a folder">${ICONS.folder}Browse…</button>
+        </div>
+        <div id="dlgOlder" class="hint"></div>
+        <div id="dlgTodos" class="hint"></div>
+        <div class="row">
+          <button id="dlgStart">START</button>
+          <button id="dlgCancel" class="secondary">Cancel</button>
+          <span id="dlgStatus" class="dstatus"></span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function iconButton(id: string, icon: keyof typeof ICONS, label: string, hidden: boolean, cls = ""): string {
+  const title = escapeHtml(label);
+  return `<button id="${id}" class="icon ${cls}" title="${title}" aria-label="${title}"${hidden ? " hidden" : ""}>${ICONS[icon]}</button>`;
 }
 
 function editBody(): string {
@@ -392,9 +504,55 @@ function viewScript(mermaid: boolean): string {
       document.getElementById("historyBtn").addEventListener("click", () => cmd("history"));
       document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
       document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
+      const $ = (id) => document.getElementById(id);
+      const dlg = $("buildDlg");
+      let canStart = false, starting = false;
+      function setStatus(text, err) { $("dlgStatus").textContent = text || ""; $("dlgStatus").className = "dstatus" + (err ? " err" : ""); }
+      function closeDlg() { dlg.hidden = true; starting = false; $("buildBtn").focus(); }
+      function start() {
+        if (!canStart || starting) return;
+        starting = true; $("dlgStart").disabled = true;
+        vscode.postMessage({ type: "command", command: "buildStart", version: version, folder: $("dlgFolder").value });
+      }
+      $("dlgCancel").addEventListener("click", closeDlg);
+      $("dlgStart").addEventListener("click", start);
+      $("dlgBrowse").addEventListener("click", () => cmd2("buildBrowse", { folder: $("dlgFolder").value }));
+      $("dlgDefaults").addEventListener("click", () => cmd2("buildDefaults"));
+      $("dlgFolder").addEventListener("keydown", (e) => { if (e.key === "Enter") start(); });
+      dlg.addEventListener("click", (e) => { if (e.target === dlg && !starting) closeDlg(); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.hidden && !starting) closeDlg(); });
+      function cmd2(command, extra) { vscode.postMessage(Object.assign({ type: "command", command: command, version: version }, extra || {})); }
       window.addEventListener("message", function (event) {
         const msg = event.data;
-        if (!msg || msg.type !== "view") return;
+        if (!msg) return;
+        if (msg.type === "buildOpen") {
+          $("dlgTitle").textContent = msg.title;
+          $("dlgSummary").textContent = "Loading…";
+          $("dlgNote").textContent = ""; $("dlgTodos").textContent = ""; $("dlgOlder").textContent = "";
+          setStatus(""); canStart = false; starting = false; $("dlgStart").disabled = true;
+          dlg.hidden = false;
+          return;
+        }
+        if (msg.type === "buildPlan") {
+          $("dlgSummary").textContent = msg.summary || "";
+          $("dlgNote").textContent = msg.note || "";
+          $("dlgFolder").value = msg.folder || "";
+          $("dlgTodos").textContent = msg.todos || "";
+          $("dlgOlder").textContent = msg.older || "";
+          canStart = !!msg.canStart; $("dlgStart").disabled = !canStart;
+          $("dlgFolder").focus(); $("dlgFolder").select();
+          return;
+        }
+        if (msg.type === "buildFolder") { $("dlgFolder").value = msg.folder; return; }
+        if (msg.type === "buildStatus") {
+          if (msg.done) { closeDlg(); setStatus(""); $("dlgStart").disabled = false; return; }
+          if (msg.running) { setStatus(msg.detail); return; }
+          starting = false; $("dlgStart").disabled = !canStart;
+          setStatus(msg.detail, !!msg.error);
+          if (dlg.hidden) dlg.hidden = false;
+          return;
+        }
+        if (msg.type !== "view") return;
         version = msg.version || 0;
         title.textContent = msg.projectName || "";
         meta.textContent = msg.meta || "";

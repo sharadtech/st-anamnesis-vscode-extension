@@ -8,7 +8,8 @@ import { CredentialsViewPanel } from "./credentialsViewPanel";
 import { AiContextPanel } from "./aiContextPanel";
 import { AccountSnapshot, AccountViewProvider } from "./accountView";
 import { ToolsPanel } from "./toolsPanel";
-import { BuildPanel } from "./build/buildPanel";
+import { migrateBuildSettings } from "./build/buildService";
+import { installCompanionsCommand, installCompanionsOnStartup } from "./companions";
 import { TreeFilter } from "./treeFilter";
 import { tokenLabel, tokenTooltip } from "./contextTokens";
 import {
@@ -528,6 +529,15 @@ export function activate(context: vscode.ExtensionContext): void {
   // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
   setGatewayIdentity(gatewayIdentity());
 
+  // BUILD defaults live in Anamnesis Settings (anamnesis.build.*); companion extensions are installed silently.
+  AiContextPanel.extension = context;
+  void migrateBuildSettings(context);
+  const companionLog = (line: string) => console.log(`[Anamnesis] ${line}`);
+  installCompanionsOnStartup(context, companionLog);
+  context.subscriptions.push(
+    vscode.commands.registerCommand("anamnesis.installCompanions", () => installCompanionsCommand(context, companionLog))
+  );
+
   // Account view (user, key, cloud / local, MCP) above the trees.
   accountView = new AccountViewProvider(accountSnapshot);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(AccountViewProvider.viewId, accountView));
@@ -602,30 +612,33 @@ export function activate(context: vscode.ExtensionContext): void {
       ) =>
         withVersionErrors(async () => {
           let recordId: string | undefined;
-          let projectName = "";
           let version: number | undefined;
           let latestVersion: number | undefined;
           if (item instanceof AiContextVersionTreeItem) {
-            ({ recordId, projectName } = item);
+            recordId = item.recordId;
             version = item.version;
             latestVersion = item.latest;
           } else if (item instanceof AiContextRecordTreeItem) {
-            ({ recordId, projectName } = item);
+            recordId = item.recordId;
             version = latestVersion = Number(item.row.version) || 0;
           } else if (item && typeof item === "object" && item.recordId) {
-            ({ recordId, projectName, version, latestVersion } = item);
+            ({ recordId, version, latestVersion } = item);
           }
           if (!recordId) {
             vscode.window.showWarningMessage("Anamnesis: open an AI Context record, then press Build.");
             return;
           }
           if (!latestVersion) latestVersion = Number((await fetchAiContext(recordId)).version) || 0;
-          await BuildPanel.show(context, {
+          // The BUILD popup lives in the AI Context preview: open that version there with the popup shown.
+          const shown = version || latestVersion;
+          await AiContextPanel.createOrShow(
+            context.extensionUri,
             recordId,
-            projectName,
-            version: version || latestVersion,
-            latestVersion,
-          });
+            "view",
+            () => aiContextProvider.refresh(),
+            shown && shown !== latestVersion ? shown : undefined,
+            true
+          );
         })
     ),
     vscode.commands.registerCommand("anamnesis.viewAiContextVersion", async (item?: AiContextVersionTreeItem) => {
@@ -957,8 +970,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("anamnesis.openSettings", () => {
-      SettingsPanel.createOrShow(context.extensionUri, context);
+    vscode.commands.registerCommand("anamnesis.openSettings", (section?: unknown) => {
+      SettingsPanel.createOrShow(context.extensionUri, context, section === "build" ? "build" : undefined);
     })
   );
 

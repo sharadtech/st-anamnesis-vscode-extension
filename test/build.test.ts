@@ -123,3 +123,113 @@ test("CLI readiness: Claude Code onboarding + folder trust, Codex folder trust",
   assert.equal(codexTrusts(toml, "/other"), false);
   assert.equal(codexTrusts("", ""), true, "no folder: nothing to trust");
 });
+
+// ---- Anamnesis Settings → Build defaults
+
+import {
+  defaultBuildPrompt,
+  effectiveBuildPrompt,
+  migrateStoredChoices,
+  resolveHarness,
+  resolveSettings,
+  summarizeSettings,
+} from "../src/build/defaults";
+import { companionsFor, companionsToInstall } from "../src/companions";
+import type { Field } from "../src/build/types";
+
+test("default build prompt: VS Code and Cursor texts; empty setting uses the IDE default", () => {
+  assert.equal(
+    defaultBuildPrompt("vscode"),
+    "Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Ask before destructive or irreversible actions."
+  );
+  assert.equal(
+    defaultBuildPrompt("cursor"),
+    "Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."
+  );
+  assert.equal(effectiveBuildPrompt("  ", "cursor"), defaultBuildPrompt("cursor"));
+  assert.equal(effectiveBuildPrompt(" Mine. ", "vscode"), "Mine.");
+  const p = buildPrompt({ target, workspaceFolder: "/w", instructions: effectiveBuildPrompt("", "cursor") });
+  assert.ok(p.endsWith("Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."));
+});
+
+test("default harness: configured if available, else the IDE's order", () => {
+  assert.deepEqual(resolveHarness("auto", ["claude-code", "cursor", "codex"], "cursor"), { harness: "cursor", fallback: false });
+  assert.deepEqual(resolveHarness("auto", ["claude-code", "copilot", "codex"], "vscode"), { harness: "claude-code", fallback: false });
+  assert.deepEqual(resolveHarness("auto", ["copilot", "codex"], "vscode"), { harness: "copilot", fallback: false });
+  assert.deepEqual(resolveHarness("codex", ["claude-code", "codex"], "vscode"), { harness: "codex", fallback: false });
+  // Copilot configured (e.g. synced from VS Code) but this is Cursor.
+  assert.deepEqual(resolveHarness("copilot", ["claude-code", "cursor"], "cursor"), { harness: "cursor", fallback: true });
+  assert.deepEqual(resolveHarness("auto", [], "vscode"), { harness: undefined, fallback: false });
+});
+
+const fields: Field[] = [
+  { id: "route", type: "select", label: "Open in", options: [{ value: "terminal", label: "Terminal (applies model, effort and mode)" }, { value: "panel", label: "Chat panel (choose…)" }], value: "terminal" },
+  { id: "model", type: "select", label: "Model", options: [{ value: "", label: "Default" }, { value: "opus", label: "Opus (latest)" }], value: "" },
+  { id: "customModel", type: "text", label: "Other model id", value: "" },
+  { id: "ultracode", type: "checkbox", label: "Ultracode (multi-agent orchestration for large builds)", value: false },
+  {
+    id: "params",
+    type: "params",
+    label: "Model settings",
+    modelField: "model",
+    byModel: {
+      opus: [
+        { id: "effort", label: "Effort", options: [{ value: "high", label: "High" }, { value: "max", label: "Max" }], default: "high" },
+        { id: "fast", label: "Fast", options: [{ value: "false", label: "Off" }, { value: "true", label: "On" }], default: "false" },
+      ],
+    },
+    value: {},
+  },
+];
+
+test("resolve settings: keeps valid stored values, falls back to field defaults, keeps the model's params only", () => {
+  assert.deepEqual(resolveSettings(fields, undefined), { route: "terminal", model: "", customModel: "", ultracode: false, params: {} });
+  assert.deepEqual(
+    resolveSettings(fields, { route: "panel", model: "opus", ultracode: true, params: { effort: "max", fast: "maybe", context: "1m" } }),
+    { route: "panel", model: "opus", customModel: "", ultracode: true, params: { effort: "max", fast: "false" } }
+  );
+  // A model that no longer exists falls back to the default; its parameters go with it.
+  assert.deepEqual(resolveSettings(fields, { model: "gone", params: { effort: "max" } }).params, {});
+  assert.equal(resolveSettings(fields, { model: "gone" }).model, "");
+});
+
+test("popup summary line", () => {
+  const opts = { label: "Claude Code", fields };
+  assert.equal(summarizeSettings(opts, resolveSettings(fields, {})), "Claude Code · Terminal");
+  assert.equal(
+    summarizeSettings(opts, resolveSettings(fields, { model: "opus", ultracode: true, params: { effort: "max" } })),
+    "Claude Code · Terminal · Model: Opus · Ultracode · Effort: Max · Fast: Off"
+  );
+  assert.equal(summarizeSettings(opts, { ...resolveSettings(fields, { model: "opus" }), customModel: "claude-opus-5-5" }).split(" · ")[2], "Model: claude-opus-5-5");
+});
+
+test("migration from the old Build page's choices", () => {
+  const stored = {
+    harness: "codex",
+    instructions: defaultBuildPrompt("vscode"),
+    perHarness: { codex: { settings: { model: "gpt-6", params: { effort: "high" } } }, cursor: { settings: { mode: "plan" } } },
+    folders: { p: "/x" },
+  };
+  assert.deepEqual(migrateStoredChoices(stored, {}), {
+    defaultHarness: "codex",
+    codex: { model: "gpt-6", params: { effort: "high" } },
+    cursor: { mode: "plan" },
+  });
+  // Already-set settings are not overwritten; a custom text is kept.
+  assert.deepEqual(migrateStoredChoices({ ...stored, instructions: "Custom." }, { defaultHarness: true, codex: {} }), {
+    defaultPrompt: "Custom.",
+    cursor: { mode: "plan" },
+  });
+  assert.deepEqual(migrateStoredChoices(undefined, { oldInstructions: "Old setting." }), { defaultPrompt: "Old setting." });
+  assert.deepEqual(migrateStoredChoices(null, {}), {});
+});
+
+test("companion extensions per IDE, installed once", () => {
+  assert.deepEqual(companionsFor("vscode"), ["mermaidchart.vscode-mermaid-chart", "thimo.integrated-browser-mcp"]);
+  assert.deepEqual(companionsFor("cursor"), ["mermaidchart.vscode-mermaid-chart", "bcharleson.cursor-browser-cli"]);
+  const installed = (id: string) => id === "bcharleson.cursor-browser-cli";
+  assert.deepEqual(companionsToInstall("cursor", installed, [], false), ["mermaidchart.vscode-mermaid-chart"]);
+  // Handled before (installed, then removed by the user): not reinstalled on start, only by the command.
+  assert.deepEqual(companionsToInstall("cursor", installed, ["mermaidchart.vscode-mermaid-chart"], false), []);
+  assert.deepEqual(companionsToInstall("cursor", installed, ["mermaidchart.vscode-mermaid-chart"], true), ["mermaidchart.vscode-mermaid-chart"]);
+});

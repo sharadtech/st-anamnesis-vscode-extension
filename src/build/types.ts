@@ -1,5 +1,5 @@
 /**
- * "Build with…" (AI Context BUILD button): shared types for the harness adapters and the popup.
+ * BUILD (AI Context preview): shared types for the harness adapters, Anamnesis Settings → Build and the popup.
  * Kept free of `vscode` imports so the prompt builder and parsers can be unit tested.
  */
 
@@ -66,7 +66,7 @@ export interface BuildRequest {
   settings: HarnessSettings;
   workspaceFolder: string;
   instructions: string;
-  /** The final prompt (possibly edited by the user in the popup). */
+  /** The final prompt typed into the harness. */
   prompt: string;
 }
 

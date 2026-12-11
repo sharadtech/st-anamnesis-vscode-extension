@@ -6,6 +6,9 @@ import {
   detectIde,
   registerAiTools,
 } from "./aiTools";
+import { harnessContext, loadHarnessOptions, readBuildDefaults, writeBuildDefaults } from "./build/buildService";
+import { autoHarnessOrder, defaultBuildPrompt, effectiveBuildPrompt, resolveSettings } from "./build/defaults";
+import type { HarnessId, HarnessSettings } from "./build/types";
 
 /**
  * A graphical editor for the Anamnesis configuration (API Base URL, Client Id,
@@ -19,14 +22,19 @@ export class SettingsPanel {
   private readonly _panel: vscode.WebviewPanel;
   private readonly _disposables: vscode.Disposable[] = [];
   private readonly _context: vscode.ExtensionContext;
+  /** Section to scroll to once the form is filled ("build" from the BUILD popup's Change defaults). */
+  private _section: "build" | undefined;
+  private _buildSeq = 0;
 
   private constructor(
     panel: vscode.WebviewPanel,
     extensionUri: vscode.Uri,
-    context: vscode.ExtensionContext
+    context: vscode.ExtensionContext,
+    section?: "build"
   ) {
     this._panel = panel;
     this._context = context;
+    this._section = section;
     this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
     this._panel.webview.onDidReceiveMessage(
       (msg) => this._onMessage(msg),
@@ -39,13 +47,15 @@ export class SettingsPanel {
 
   public static createOrShow(
     extensionUri: vscode.Uri,
-    context: vscode.ExtensionContext
+    context: vscode.ExtensionContext,
+    section?: "build"
   ): SettingsPanel {
     const column = vscode.window.activeTextEditor
       ? vscode.ViewColumn.Two
       : vscode.ViewColumn.One;
     if (SettingsPanel.current) {
       SettingsPanel.current._panel.reveal(column);
+      SettingsPanel.current._section = section;
       SettingsPanel.current._pushCurrentValues();
       return SettingsPanel.current;
     }
@@ -59,7 +69,7 @@ export class SettingsPanel {
         localResourceRoots: [],
       }
     );
-    SettingsPanel.current = new SettingsPanel(panel, extensionUri, context);
+    SettingsPanel.current = new SettingsPanel(panel, extensionUri, context, section);
     return SettingsPanel.current;
   }
 
@@ -81,6 +91,35 @@ export class SettingsPanel {
       claudeMcpPath: claudeCodeTarget().configPath,
       claudeSkillPath: claudeCodeTarget().skillPath,
     });
+    void this._pushBuildDefaults();
+  }
+
+  /** Build section: harnesses available in this IDE with their live model lists, and the saved defaults. */
+  private async _pushBuildDefaults(): Promise<void> {
+    const seq = ++this._buildSeq;
+    try {
+      const ctx = await harnessContext(this._context);
+      const options = await loadHarnessOptions(ctx);
+      if (seq !== this._buildSeq) return;
+      const d = readBuildDefaults();
+      const order = autoHarnessOrder(ctx.ide);
+      options.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      this._panel.webview.postMessage({
+        type: "build",
+        ide: ctx.ide,
+        ideLabel: detectIde().label,
+        harnesses: options,
+        values: Object.fromEntries(options.map((o) => [o.id, resolveSettings(o.fields, d.perHarness[o.id])])),
+        defaultHarness: d.defaultHarness,
+        autoHarness: order.find((h) => options.some((o) => o.id === h && o.available)) ?? "",
+        defaultPrompt: effectiveBuildPrompt(d.defaultPrompt, ctx.ide),
+        ideDefaultPrompt: defaultBuildPrompt(ctx.ide),
+        section: this._section,
+      });
+      this._section = undefined;
+    } catch (err) {
+      this._panel.webview.postMessage({ type: "build", error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   private _availableTargets(): vscode.ConfigurationTarget[] {
@@ -171,6 +210,7 @@ export class SettingsPanel {
     secretKey?: string;
     defaultTag?: string;
     target?: string;
+    build?: { defaultHarness?: string; defaultPrompt?: string; perHarness?: Partial<Record<HarnessId, HarnessSettings>> };
   }): Promise<{ ok: boolean; target?: string; detail?: string }> {
     try {
       const cfg = vscode.workspace.getConfiguration("anamnesis");
@@ -187,6 +227,16 @@ export class SettingsPanel {
         this._normalizeStr(String(msg.defaultTag ?? "")) || "default",
         target
       );
+      if (msg.build && typeof msg.build === "object") {
+        await writeBuildDefaults(
+          {
+            defaultHarness: typeof msg.build.defaultHarness === "string" ? msg.build.defaultHarness : undefined,
+            defaultPrompt: typeof msg.build.defaultPrompt === "string" ? msg.build.defaultPrompt : undefined,
+            perHarness: msg.build.perHarness && typeof msg.build.perHarness === "object" ? msg.build.perHarness : undefined,
+          },
+          target
+        );
+      }
       return {
         ok: true,
         target: target === vscode.ConfigurationTarget.Workspace ? "Workspace" : "Global",
@@ -273,6 +323,21 @@ export class SettingsPanel {
     .target-row { margin-top: 0; }
     .target-row label { display: inline; font-weight: 400; }
     .ide-hint { color: var(--vscode-descriptionForeground, #888); font-size: 11px; margin-top: 10px; }
+    h2 { font-size: 15px; margin: 34px 0 4px; padding-top: 18px; border-top: 1px solid var(--vscode-panel-border, #444); }
+    select.wide { width: 100%; box-sizing: border-box; }
+    textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; min-height: 88px; resize: vertical;
+      border: 1px solid var(--vscode-input-border, #ccc); background: var(--vscode-input-background, #fff);
+      color: var(--vscode-input-foreground, #333); font-family: var(--vscode-font-family, sans-serif); font-size: 12px; }
+    details.harness { border: 1px solid var(--vscode-panel-border, #444); border-radius: 4px; padding: 6px 12px; margin-bottom: 10px; }
+    details.harness > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+    details.harness > summary .tag { font-weight: 400; font-size: 11px; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+      background: var(--vscode-badge-background, #555); color: var(--vscode-badge-foreground, #fff); }
+    details.harness .field { margin: 10px 0 0; }
+    details.harness label.check { display: flex; gap: 6px; align-items: flex-start; font-weight: 400; }
+    details.harness label.check input { margin-top: 2px; }
+    details.harness ul.notes { margin: 10px 0 4px; padding-left: 18px; color: var(--vscode-descriptionForeground, #888); font-size: 11px; }
+    .unavailable { color: var(--vscode-descriptionForeground, #888); font-size: 12px; margin: 0 0 10px; }
+    a.link { color: var(--vscode-textLink-foreground, #0066cc); cursor: pointer; font-weight: 400; font-size: 11px; margin-left: 8px; }
   </style>
 </head>
 <body>
@@ -322,6 +387,19 @@ export class SettingsPanel {
 
     <div id="saveStatus" class="status"></div>
     <div id="installStatus" class="status"></div>
+
+    <h2 id="build">Build</h2>
+    <div class="sub">Defaults for the Build button in the AI Context preview. Build then only asks for the Project Workspace folder and opens a new chat with the prompt typed in. These settings are kept per IDE.</div>
+    <div id="buildBody"><div class="hint">Looking for Claude Code, Cursor, GitHub Copilot and Codex…</div></div>
+    <div class="field" id="promptField" hidden>
+      <label for="defaultPrompt">Default Prompt for BUILDING Project <a class="link" id="resetPrompt">Reset to IDE default</a></label>
+      <textarea id="defaultPrompt" spellcheck="true"></textarea>
+      <div class="hint" id="promptHint">Added to every build prompt, after the fixed part: load the exact AI Context version through Anamnesis MCP, build it in the Project Workspace, and keep its TODO list updated.</div>
+    </div>
+    <div class="row" id="buildSaveRow" hidden>
+      <button id="saveBuildBtn">Save</button>
+    </div>
+    <div id="buildStatus" class="status"></div>
   </div>
   <script nonce="${nonce}">
     (function () {
@@ -340,6 +418,19 @@ export class SettingsPanel {
       const installStatus = $("installStatus");
       const ideHint = $("ideHint");
 
+      let build = null;
+      let buildValues = {};
+      const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+      const buildPayload = () =>
+        build && !build.error
+          ? {
+              defaultHarness: $("defaultHarness") ? $("defaultHarness").value : undefined,
+              defaultPrompt: $("defaultPrompt").value,
+              // Only harnesses available here: settings of the others (e.g. synced from the other IDE) stay as they are.
+              perHarness: Object.fromEntries(build.harnesses.filter((h) => h.available).map((h) => [h.id, buildValues[h.id]])),
+            }
+          : undefined;
+
       function formPayload(type) {
         return {
           type: type,
@@ -348,13 +439,117 @@ export class SettingsPanel {
           secretKey: secretKey.value,
           defaultTag: defaultTag.value,
           target: target.value,
+          build: buildPayload(),
         };
       }
+
+      function optionHtml(o, cur) {
+        return '<option value="' + esc(o.value) + '"' + (o.value === cur ? " selected" : "") + ">" + esc(o.label) + (o.hint ? " · " + esc(o.hint) : "") + "</option>";
+      }
+
+      function harnessFields(h) {
+        const v = buildValues[h.id];
+        let out = "";
+        for (const f of h.fields) {
+          const id = "b_" + h.id + "_" + f.id;
+          const help = f.help ? '<div class="hint">' + esc(f.help) + "</div>" : "";
+          if (f.type === "select") {
+            out += '<div class="field"><label for="' + id + '">' + esc(f.label) + '</label><select class="wide" id="' + id + '" data-h="' + h.id + '" data-f="' + f.id + '">' +
+              f.options.map((o) => optionHtml(o, v[f.id])).join("") + "</select>" + help + "</div>";
+          } else if (f.type === "checkbox") {
+            out += '<div class="field"><label class="check"><input type="checkbox" data-h="' + h.id + '" data-f="' + f.id + '"' + (v[f.id] ? " checked" : "") + "><span>" + esc(f.label) + help + "</span></label></div>";
+          } else if (f.type === "text") {
+            out += '<div class="field"><label for="' + id + '">' + esc(f.label) + '</label><input type="text" id="' + id + '" data-h="' + h.id + '" data-f="' + f.id + '" value="' + esc(v[f.id]) + '" placeholder="' + esc(f.placeholder || "") + '">' + help + "</div>";
+          } else if (f.type === "params") {
+            const ps = f.byModel[v[f.modelField]] || [];
+            const cur = v[f.id] && typeof v[f.id] === "object" ? v[f.id] : {};
+            const next = {};
+            for (const p of ps) {
+              const pv = cur[p.id] !== undefined && p.options.some((o) => o.value === cur[p.id]) ? cur[p.id] : p.default;
+              next[p.id] = pv;
+              out += '<div class="field"><label>' + esc(p.label) + '</label><select class="wide" data-h="' + h.id + '" data-p="' + f.id + '" data-pid="' + esc(p.id) + '" title="' + esc(p.help || "") + '">' +
+                p.options.map((o) => optionHtml(o, pv)).join("") + "</select></div>";
+            }
+            v[f.id] = next; // only the chosen model's parameters are kept
+          }
+        }
+        return out || '<div class="hint">No settings.</div>';
+      }
+
+      function drawHarness(id) {
+        const h = build.harnesses.find((x) => x.id === id);
+        const box = document.querySelector('[data-fields="' + id + '"]');
+        if (h && box) box.innerHTML = harnessFields(h);
+      }
+
+      function markDefault() {
+        const chosen = $("defaultHarness").value === "auto" ? build.autoHarness : $("defaultHarness").value;
+        document.querySelectorAll("details.harness").forEach((d) => {
+          const tag = d.querySelector(".tag");
+          if (tag) tag.hidden = d.getAttribute("data-harness") !== chosen;
+        });
+      }
+
+      function drawBuild(msg) {
+        build = msg;
+        const body = $("buildBody");
+        if (msg.error) {
+          body.innerHTML = '<div class="status err" style="display:block">Could not read the harnesses: ' + esc(msg.error) + "</div>";
+          return;
+        }
+        buildValues = JSON.parse(JSON.stringify(msg.values || {}));
+        const avail = msg.harnesses.filter((h) => h.available);
+        const missing = msg.harnesses.filter((h) => !h.available);
+        const autoLabel = (msg.harnesses.find((h) => h.id === msg.autoHarness) || {}).label;
+        let html = '<div class="field"><label for="defaultHarness">Build with</label><select class="wide" id="defaultHarness">' +
+          '<option value="auto">Automatic' + (autoLabel ? " (" + esc(autoLabel) + ")" : "") + "</option>" +
+          msg.harnesses.map((h) => '<option value="' + h.id + '"' + (h.available ? "" : " disabled") + (h.id === msg.defaultHarness ? " selected" : "") + ">" +
+            esc(h.label) + (h.available ? "" : " (not available)") + "</option>").join("") +
+          '</select><div class="hint">Automatic picks the first available one for ' + esc(msg.ideLabel || "this IDE") + ": " +
+          msg.harnesses.map((h) => esc(h.label)).join(", ") + ".</div></div>";
+        html += avail.map((h) =>
+          '<details class="harness" data-harness="' + h.id + '"><summary>' + esc(h.label) + ' <span class="tag" hidden>used by Build</span></summary>' +
+          '<div class="hint">' + esc(h.summary) + '</div><div data-fields="' + h.id + '"></div>' +
+          (h.notes.length ? '<ul class="notes">' + h.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : "") + "</details>").join("");
+        if (missing.length) {
+          html += '<div class="unavailable">' + missing.map((h) => "<div>" + esc(h.label) + ": " + esc(h.reason || "not available") + "</div>").join("") + "</div>";
+        }
+        body.innerHTML = html;
+        avail.forEach((h) => drawHarness(h.id));
+        if (!avail.some((h) => h.id === msg.defaultHarness)) $("defaultHarness").value = "auto";
+        markDefault();
+        const open = document.querySelector('details.harness:not([hidden]) .tag:not([hidden])');
+        if (open) open.closest("details").open = true;
+        $("defaultPrompt").value = msg.defaultPrompt || "";
+        $("defaultPrompt").placeholder = msg.ideDefaultPrompt || "";
+        $("promptField").hidden = false;
+        $("buildSaveRow").hidden = false;
+        if (msg.section === "build") $("build").scrollIntoView({ block: "start" });
+      }
+
+      document.addEventListener("change", (e) => {
+        const t = e.target;
+        if (!build || !t || !t.dataset) return;
+        if (t.id === "defaultHarness") { markDefault(); return; }
+        const h = t.dataset.h;
+        if (!h || !buildValues[h]) return;
+        if (t.dataset.f) {
+          buildValues[h][t.dataset.f] = t.type === "checkbox" ? t.checked : t.value;
+          if (t.tagName === "SELECT") drawHarness(h); // a new model has other parameters
+        } else if (t.dataset.p) {
+          buildValues[h][t.dataset.p] = Object.assign({}, buildValues[h][t.dataset.p], { [t.dataset.pid]: t.value });
+        }
+      });
+      document.addEventListener("input", (e) => {
+        const t = e.target;
+        if (t && t.dataset && t.dataset.h && t.dataset.f && t.type === "text" && buildValues[t.dataset.h]) buildValues[t.dataset.h][t.dataset.f] = t.value;
+      });
 
       function setRunning(on) {
         testBtn.disabled = on;
         saveBtn.disabled = on;
         installBtn.disabled = on;
+        $("saveBuildBtn").disabled = on;
       }
 
       function showStatus(el, kind, html) {
@@ -379,6 +574,15 @@ export class SettingsPanel {
         showStatus(saveStatus, "info", '<span class="spin"></span>Saving...');
         testStatus.className = "status";
         vscode.postMessage(formPayload("save"));
+      });
+
+      $("saveBuildBtn").addEventListener("click", () => {
+        setRunning(true);
+        showStatus($("buildStatus"), "info", '<span class="spin"></span>Saving...');
+        vscode.postMessage(formPayload("save"));
+      });
+      $("resetPrompt").addEventListener("click", () => {
+        if (build && build.ideDefaultPrompt) $("defaultPrompt").value = build.ideDefaultPrompt;
       });
 
       installBtn.addEventListener("click", () => {
@@ -411,6 +615,8 @@ export class SettingsPanel {
                 (msg.claudeSkillPath ? " Claude Code skill: " + msg.claudeSkillPath + "." : "")
               : "";
           }
+        } else if (msg.type === "build") {
+          drawBuild(msg);
         } else if (msg.type === "testResult") {
           if (msg.running) return;
           setRunning(false);
@@ -421,10 +627,11 @@ export class SettingsPanel {
           }
         } else if (msg.type === "saved") {
           setRunning(false);
+          const el = $("buildStatus").className.indexOf("info") >= 0 ? $("buildStatus") : saveStatus;
           if (msg.ok) {
-            showStatus(saveStatus, "ok", "Saved to " + escapeHtml(msg.target) + " settings. Projects view refreshed.");
+            showStatus(el, "ok", "Saved to " + escapeHtml(msg.target) + " settings." + (el === saveStatus ? " Projects view refreshed." : ""));
           } else {
-            showStatus(saveStatus, "err", "Could not save: " + escapeHtml(msg.detail || "unknown error"));
+            showStatus(el, "err", "Could not save: " + escapeHtml(msg.detail || "unknown error"));
           }
         } else if (msg.type === "installResult") {
           setRunning(false);

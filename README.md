@@ -4,7 +4,7 @@ A VS Code extension that builds, uploads, and visualizes **Anamnesis knowledge g
 
 ## What's new
 
-- **Build with AI** — A **Build** button on an AI Context opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with your choice of model, effort, context, fast and mode, and with the prompt already typed in. You review it and send.
+- **Build with AI** — A **Build** button on an AI Context asks for the project folder and opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with the prompt already typed in, using the model, effort, context, fast and mode defaults from **Anamnesis Settings → Build**. You review it and send.
 - **AI Context versions** — Every save (MCP, IDE or web) creates a new version, and the newest 10 are kept. Expand a record to see its versions. Compare any two side by side (text diff or rendered with Mermaid), and restore an older one as the new latest version. MCP saves **merge** into the latest version by default, and agents can read and compare older versions.
 - **Token counts** — AI Context rows show an input-token estimate (`≈12.4k tokens`) instead of a text preview, so you can pick a model that fits.
 - **Account panel and filters** — A new **Account** panel shows who is signed in, the API key, cloud / local status and this IDE's MCP gateway, with a **MCP Tools & Skills** popup. Every sidebar view has a **Filter** box, and **Projects** is now **Knowledge Graphs**.
@@ -173,7 +173,9 @@ Every change of the text is saved as a **new version**, whether it comes from an
 
 ### Build with AI
 
-Open an AI Context (or a version of it) and press **Build**, or right-click a record or version → **Build with AI…**. The **Build** popup lets you pick where to build and how:
+Open an AI Context (or a version of it) and press **Build** (the rocket icon), or right-click a record or version → **Build with AI…**. A small popup shows which agent and settings will be used, asks for the **Project Workspace** (type a path or **Browse…** to any folder; remembered per project), and **START** opens the new chat.
+
+The defaults are set once in **Anamnesis Settings → Build** (the popup's **Change defaults** link opens it). Only the agents available in the current IDE are offered, with their live model lists. VS Code and Cursor keep separate defaults.
 
 | Harness | Where | What is applied | How it opens |
 |---|---|---|---|
@@ -182,13 +184,25 @@ Open an AI Context (or a version of it) and press **Build**, or right-click a re
 | **GitHub Copilot** | VS Code | Mode, model, effort | A new Copilot chat with the prompt typed in. An effort is applied through a user-level custom agent **Anamnesis Build** (in your VS Code user prompts folder). |
 | **Codex** | VS Code (and Cursor when installed) | Model and that model's reasoning efforts | **Terminal**: the Codex CLI starts with those settings, with the Anamnesis MCP server added for that session only (your Codex config is not changed), and the prompt is typed in. |
 
-- **Project Workspace:** the folder to build in. Type a path or use **Browse…** to pick any folder; it is remembered per project.
-- The prompt (read-only, shown for review) tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the project workspace. You can change the "What to do" text.
+- **Build with:** Automatic picks the first available agent: Cursor, Claude Code, Codex in Cursor; Claude Code, GitHub Copilot, Codex in VS Code.
+- The prompt tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the Project Workspace, followed by the **Default Prompt for BUILDING Project**. Its IDE default is: *"Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Ask before destructive or irreversible actions."* In Cursor it also says *"Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser."* Change it in Settings, or **Reset to IDE default**.
 - **Resuming an interrupted build:** when the AI Context has a TODO list (plan front-matter `todos:` or `- [ ]` checklists), the prompt asks the agent to call `get_build_progress` first and continue from the first item that isn't completed, and to mark each item `in_progress` / `completed` with `update_build_progress` as it goes. These updates change only the status markers of that version, in place, without creating new versions. Start Build again after an interruption and the agent picks up where it stopped. The AI Context panel shows the progress ("TODO 5/12 completed").
 - Nothing is sent: you review the prompt and press Enter / Send yourself.
 - If a CLI first shows a setup or "trust this folder" screen (the first time you use the Claude Code or Codex terminal in a folder), the prompt goes to the clipboard instead, with a note to paste it once you've answered.
 - Cursor's model list and the Cursor, Claude Code and Codex hooks used here are internal to those tools and may change with their updates. When one is missing, Build opens the chat and puts the prompt on the clipboard.
-- Settings: `anamnesis.build.terminalPasteDelayMs` (wait before typing into a terminal CLI, default 2500 ms), `anamnesis.build.defaultInstructions` (default "What to do" text). Your last choices are remembered per harness.
+- Settings (edit them in **Anamnesis Settings → Build**): `anamnesis.build.defaultHarness`, `anamnesis.build.claudeCode`, `anamnesis.build.cursor`, `anamnesis.build.copilot`, `anamnesis.build.codex`, `anamnesis.build.defaultPrompt`; and `anamnesis.build.terminalPasteDelayMs` (wait before typing into a terminal CLI, default 2500 ms). Choices from the earlier Build page and `anamnesis.build.defaultInstructions` are moved into these once.
+
+### Companion extensions
+
+On first start Anamnesis installs, without asking, the extensions it works with that are missing:
+
+| Extension | VS Code | Cursor | Why |
+|---|---|---|---|
+| [Mermaid Chart](https://marketplace.visualstudio.com/items?itemName=MermaidChart.vscode-mermaid-chart) (`mermaidchart.vscode-mermaid-chart`) | ✅ | ✅ | Renders Mermaid diagrams in AI Contexts |
+| [Integrated Browser MCP](https://marketplace.visualstudio.com/items?itemName=thimo.integrated-browser-mcp) (`thimo.integrated-browser-mcp`) | ✅ | | Lets the agent test web UIs in VS Code's browser |
+| [Cursor Browser CLI](https://marketplace.visualstudio.com/items?itemName=bcharleson.cursor-browser-cli) (`bcharleson.cursor-browser-cli`) | | ✅ | Lets the agent test web UIs in Cursor's Browser Tab |
+
+Each is installed once per IDE: one you uninstall later stays uninstalled. A failed install (for example offline) is retried on the next start. **Anamnesis: Install Companion Extensions** installs any that are missing and reports the result. They are not declared as extension dependencies because Integrated Browser MCP is not on Open VSX, the marketplace Cursor uses.
 
 After **Install MCP & Skill**, the **anamnesis** MCP server exposes:
 
@@ -268,3 +282,5 @@ Graphs are stored on Anamnesis Cloud. Create an account at [anamnesis.cloud](htt
 ## License
 
 MIT
+
+Icons in the AI Context preview are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

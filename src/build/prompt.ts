@@ -1,14 +1,10 @@
 import type { BuildTarget } from "./types";
 
-/** Default "what to do" text (setting anamnesis.build.defaultInstructions overrides it). */
-export const DEFAULT_BUILD_INSTRUCTIONS =
-  "Implement everything it describes, following its architecture, conventions and constraints. " +
-  "Start with a short plan, then build and test it step by step. Ask before destructive or irreversible actions.";
-
 export interface PromptInput {
   target: BuildTarget;
   /** Project workspace folder the agent should build in ("" = the current workspace). */
   workspaceFolder: string;
+  /** The "Default Prompt for BUILDING Project" (see defaults.ts), added after the fixed part. */
   instructions: string;
   /** TODO items in that AI Context version (see contextTodos.ts); progress tracking is asked for when > 0. */
   todos?: { total: number; completed: number };

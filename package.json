@@ -309,6 +309,11 @@
         "command": "anamnesis.buildAiContext",
         "title": "Anamnesis: Build with AI…",
         "icon": "$(rocket)"
+      },
+      {
+        "command": "anamnesis.installCompanions",
+        "title": "Anamnesis: Install Companion Extensions",
+        "icon": "$(extensions)"
       }
     ],
     "menus": {
@@ -645,11 +650,118 @@
           "maximum": 30000,
           "description": "BUILD in a terminal (Claude Code, Codex): milliseconds to wait after the CLI starts before the prompt is typed into it. Raise it if the prompt arrives before the CLI is ready."
         },
-        "anamnesis.build.defaultInstructions": {
+        "anamnesis.build.defaultHarness": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "claude-code",
+            "cursor",
+            "copilot",
+            "codex"
+          ],
+          "enumDescriptions": [
+            "First available: Cursor, Claude Code, Codex in Cursor; Claude Code, GitHub Copilot, Codex in VS Code",
+            "Claude Code",
+            "Cursor's own chat (Cursor only)",
+            "GitHub Copilot Chat (VS Code only)",
+            "OpenAI Codex"
+          ],
+          "default": "auto",
+          "markdownDescription": "BUILD: which agent the **Build** button in the AI Context preview opens. Edit it in **Anamnesis Settings → Build**."
+        },
+        "anamnesis.build.claudeCode": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "BUILD with Claude Code: `route` (`terminal` / `panel`), `model`, `customModel`, `effort`, `permissionMode`, `ultracode`. Edit it in **Anamnesis Settings → Build**.",
+          "properties": {
+            "route": {
+              "type": "string",
+              "enum": [
+                "terminal",
+                "panel"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "customModel": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "permissionMode": {
+              "type": "string"
+            },
+            "ultracode": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": true
+        },
+        "anamnesis.build.cursor": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "BUILD with Cursor: `mode` (`agent` / `plan` / `ask`), `model` (Cursor model id, empty keeps the current one) and `params` (Context / Effort / Fast for that model). Edit it in **Anamnesis Settings → Build**.",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "plan",
+                "ask"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "params": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": true
+        },
+        "anamnesis.build.copilot": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "BUILD with GitHub Copilot: `mode` (`agent` / `plan` / `ask`), `model` (`vendor::id`), `effort`. Edit it in **Anamnesis Settings → Build**.",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "plan",
+                "ask"
+              ]
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "anamnesis.build.codex": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "BUILD with Codex: `model` and `params.effort` (reasoning effort). Edit it in **Anamnesis Settings → Build**.",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "params": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": true
+        },
+        "anamnesis.build.defaultPrompt": {
           "type": "string",
           "default": "",
           "editPresentation": "multilineText",
-          "description": "BUILD: default 'What to do' text added to the prompt. Empty uses the built-in text."
+          "markdownDescription": "BUILD: **Default Prompt for BUILDING Project**, added to every build prompt. Empty uses the IDE default (in Cursor it also asks the agent to test with the Cursor Browser CLI MCP tool)."
         }
       }
     }
