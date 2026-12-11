@@ -180,9 +180,11 @@ Open an AI Context (or a version of it) and press **Build**, or right-click a re
 | **Claude Code** | Cursor, VS Code | Model, effort (low … max), start mode (plan, accept edits, auto), **Ultracode** | **Terminal** (default): the Claude Code CLI starts with those settings and the prompt is typed into its input box. **Chat panel**: a new Claude Code session with the prompt typed in; choose model and effort in the panel. |
 | **Cursor** | Cursor | Mode (Agent / Plan / Ask), model and that model's own **Context**, **Effort** and **Fast** settings | A new Cursor chat with the prompt typed in. Cursor first asks "Create chat with prompt". The model you pick also becomes Cursor's default for new chats. |
 | **GitHub Copilot** | VS Code | Mode, model, effort | A new Copilot chat with the prompt typed in. An effort is applied through a user-level custom agent **Anamnesis Build** (in your VS Code user prompts folder). |
-| **Codex** | VS Code (and Cursor when installed) | Model and that model's reasoning efforts | **Terminal** (default): the Codex CLI starts with those settings and the prompt is typed in. **Codex sidebar**: the prompt goes to the clipboard. |
+| **Codex** | VS Code (and Cursor when installed) | Model and that model's reasoning efforts | **Terminal**: the Codex CLI starts with those settings, with the Anamnesis MCP server added for that session only (your Codex config is not changed), and the prompt is typed in. |
 
-- The prompt tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the folder you choose. You can edit the "What to do" text and the prompt itself before opening. Codex has no Anamnesis MCP server, so for Codex the AI Context is saved to a temporary file that the prompt points to.
+- **Project Workspace:** the folder to build in. Type a path or use **Browse…** to pick any folder; it is remembered per project.
+- The prompt (read-only, shown for review) tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the project workspace. You can change the "What to do" text.
+- **Resuming an interrupted build:** when the AI Context has a TODO list (plan front-matter `todos:` or `- [ ]` checklists), the prompt asks the agent to call `get_build_progress` first and continue from the first item that isn't completed, and to mark each item `in_progress` / `completed` with `update_build_progress` as it goes. These updates change only the status markers of that version, in place, without creating new versions. Start Build again after an interruption and the agent picks up where it stopped. The AI Context panel shows the progress ("TODO 5/12 completed").
 - Nothing is sent: you review the prompt and press Enter / Send yourself.
 - If a CLI first shows a setup or "trust this folder" screen (the first time you use the Claude Code or Codex terminal in a folder), the prompt goes to the clipboard instead, with a note to paste it once you've answered.
 - Cursor's model list and the Cursor, Claude Code and Codex hooks used here are internal to those tools and may change with their updates. When one is missing, Build opens the chat and puts the prompt on the clipboard.
@@ -198,6 +200,8 @@ After **Install MCP & Skill**, the **anamnesis** MCP server exposes:
 | `list_project_context_versions(key)` | Version list with date, source, mode, tokens and change summary |
 | `get_project_context_versions(key, versions, format?)` | Reads up to 5 versions at once (`full`, `diff` or `both`) to compare them |
 | `list_project_contexts` | Lists project names with latest version, token estimate and a short preview |
+| `get_build_progress(key, version?)` | The AI Context's TODO list with each item's status and the `next` item to work on |
+| `update_build_progress(key, version?, updates)` | Sets TODO items to `in_progress` / `completed` / `cancelled` while building (status markers only, in place, no new version) |
 
 The skill tells agents to read the latest version before saving, to merge rather than overwrite, to remove obsolete sections explicitly, and to add **Mermaid diagrams** (architecture flowcharts, sequence diagrams, data models, state diagrams) wherever they apply before saving.
 

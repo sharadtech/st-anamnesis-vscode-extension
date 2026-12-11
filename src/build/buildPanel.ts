@@ -1,5 +1,4 @@
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { fetchAiContextVersion } from "../api";
@@ -10,8 +9,9 @@ import { codex } from "./codex";
 import { copilot } from "./copilot";
 import { cursor } from "./cursor";
 import { HarnessAdapter, HarnessContext, bool } from "./harness";
-import { buildPrompt, contextFileName, DEFAULT_BUILD_INSTRUCTIONS } from "./prompt";
-import type { BuildTarget, ContextSource, HarnessId, HarnessOptions, HarnessSettings } from "./types";
+import { buildPrompt, DEFAULT_BUILD_INSTRUCTIONS } from "./prompt";
+import { parseTodos, summarizeTodos } from "../contextTodos";
+import type { BuildTarget, HarnessId, HarnessOptions, HarnessSettings } from "./types";
 
 /**
  * "Build with…" popup (AI Context BUILD button): pick a harness and its settings, review the prompt, and open
@@ -24,16 +24,26 @@ const CHOICES_KEY = "anamnesis.build.choices";
 interface StoredChoices {
   harness?: HarnessId;
   instructions?: string;
-  perHarness?: Partial<Record<HarnessId, { settings: HarnessSettings; contextSource: ContextSource }>>;
+  perHarness?: Partial<Record<HarnessId, { settings: HarnessSettings }>>;
+  /** Project workspace last used per AI Context project name. */
+  folders?: Record<string, string>;
 }
 
-const contextFilePath = (t: BuildTarget) => path.join(os.tmpdir(), "anamnesis-build", contextFileName(t));
+const isDirectory = (p: string) => {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
 
 export class BuildPanel {
   private static current: BuildPanel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private harnessCtx!: HarnessContext;
   private options: HarnessOptions[] = [];
+  /** TODO items in the version being built (progress tracking is added to the prompt when > 0). */
+  private todos: { total: number; completed: number } | undefined;
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
@@ -78,20 +88,28 @@ export class BuildPanel {
             available: false,
             reason: err instanceof Error ? err.message : String(err),
             fields: [],
-            contextSource: "mcp",
             notes: [],
           })
         )
       )
     );
     const stored = this.ext.globalState.get<StoredChoices>(CHOICES_KEY, {});
-    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({ value: f.uri.fsPath, label: f.name }));
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({ path: f.uri.fsPath, name: f.name.toLowerCase() }));
     const wanted = this.target.projectName.toLowerCase();
+    const remembered = stored.folders?.[this.target.projectName];
     const folder =
-      folders.find((f) => f.label.toLowerCase() === wanted)?.value ??
-      folders.find((f) => wanted.includes(f.label.toLowerCase()) || f.label.toLowerCase().includes(wanted))?.value ??
-      folders[0]?.value ??
+      (remembered && isDirectory(remembered) ? remembered : undefined) ??
+      folders.find((f) => f.name === wanted)?.path ??
+      folders.find((f) => wanted.includes(f.name) || f.name.includes(wanted))?.path ??
+      folders[0]?.path ??
       "";
+    try {
+      const v = await fetchAiContextVersion(this.target.recordId, this.target.version);
+      const sum = summarizeTodos(parseTodos(v.context));
+      this.todos = sum.total ? { total: sum.total, completed: sum.completed } : undefined;
+    } catch {
+      this.todos = undefined;
+    }
     const firstAvailable = this.options.find((o) => o.available)?.id;
     const harness =
       stored.harness && this.options.some((o) => o.id === stored.harness && o.available) ? stored.harness : firstAvailable;
@@ -103,8 +121,8 @@ export class BuildPanel {
       harnesses: this.options,
       stored: stored.perHarness ?? {},
       harness,
-      folders,
       folder,
+      todos: this.todos,
       instructions: stored.instructions ?? defaultInstructions,
       defaultInstructions,
       ide: this.harnessCtx.ide,
@@ -112,13 +130,11 @@ export class BuildPanel {
   }
 
   private promptFor(m: any): string {
-    const contextSource: ContextSource = m.contextSource === "file" ? "file" : "mcp";
     return buildPrompt({
       target: this.target,
-      contextSource,
-      workspaceFolder: String(m.folder ?? ""),
+      workspaceFolder: String(m.folder ?? "").trim(),
       instructions: String(m.instructions ?? ""),
-      contextFile: contextSource === "file" ? contextFilePath(this.target) : undefined,
+      todos: this.todos,
       ultracode: m.harness === "claude-code" && bool(m.settings?.ultracode),
     });
   }
@@ -133,32 +149,44 @@ export class BuildPanel {
       this.panel.dispose();
       return;
     }
+    if (m.type === "browse") {
+      const current = String(m.folder ?? "").trim();
+      const picked = await vscode.window.showOpenDialog({
+        canSelectFolders: true,
+        canSelectFiles: false,
+        canSelectMany: false,
+        openLabel: "Use as Project Workspace",
+        title: `Project workspace for ${this.target.projectName}`,
+        defaultUri: current && isDirectory(current) ? vscode.Uri.file(current) : vscode.workspace.workspaceFolders?.[0]?.uri,
+      });
+      if (picked?.[0]) void this.panel.webview.postMessage({ type: "folder", folder: picked[0].fsPath });
+      return;
+    }
     if (m.type !== "open") return;
     const adapter = ADAPTERS.find((a) => a.id === m.harness);
     if (!adapter) return;
-    const contextSource: ContextSource = m.contextSource === "file" ? "file" : "mcp";
-    const prompt = String(m.prompt ?? "").trim() || this.promptFor(m);
+    const folder = String(m.folder ?? "").trim();
+    if (folder && !isDirectory(folder)) {
+      void this.panel.webview.postMessage({ type: "status", running: false, error: true, detail: `Project workspace "${folder}" is not a folder.` });
+      return;
+    }
+    // The prompt is always built here (the field is read-only in the popup).
+    const prompt = this.promptFor({ ...m, folder });
     void this.panel.webview.postMessage({ type: "status", running: true, detail: "Opening…" });
     try {
-      if (contextSource === "file") {
-        const v = await fetchAiContextVersion(this.target.recordId, this.target.version);
-        const file = contextFilePath(this.target);
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(file, v.context, { encoding: "utf-8", mode: 0o600 });
-      }
       const stored = this.ext.globalState.get<StoredChoices>(CHOICES_KEY, {});
       await this.ext.globalState.update(CHOICES_KEY, {
         harness: adapter.id,
         instructions: String(m.instructions ?? ""),
-        perHarness: { ...(stored.perHarness ?? {}), [adapter.id]: { settings: m.settings ?? {}, contextSource } },
+        perHarness: { ...(stored.perHarness ?? {}), [adapter.id]: { settings: m.settings ?? {} } },
+        folders: { ...(stored.folders ?? {}), ...(folder ? { [this.target.projectName]: folder } : {}) },
       } satisfies StoredChoices);
       const result = await adapter.open(
         {
           target: this.target,
           harness: adapter.id,
           settings: m.settings ?? {},
-          contextSource,
-          workspaceFolder: String(m.folder ?? ""),
+          workspaceFolder: folder,
           instructions: String(m.instructions ?? ""),
           prompt,
         },
@@ -214,6 +242,10 @@ export class BuildPanel {
   .status.err { color: var(--vscode-errorForeground); }
   a { color: var(--vscode-textLink-foreground); cursor: pointer; }
   .edited { font-size: 11px; color: var(--vscode-descriptionForeground); margin-left: 6px; font-weight: normal; }
+  .browse { display: flex; gap: 6px; }
+  .browse input { flex: 1; }
+  .browse button { padding: 4px 12px; }
+  textarea[readonly] { opacity: 0.85; cursor: default; background: var(--vscode-editor-inactiveSelectionBackground, var(--vscode-input-background)); }
 </style></head>
 <body><div class="wrap">
   <h1 id="title">Build</h1>
@@ -222,17 +254,13 @@ export class BuildPanel {
   <div class="grid">
     <section><h2>Settings</h2><div id="fields"></div><ul class="notes" id="notes"></ul></section>
     <section><h2>Prompt</h2>
-      <label class="f" for="folder">Build in</label>
-      <select id="folder"></select>
-      <label class="f" for="source">AI Context</label>
-      <select id="source">
-        <option value="mcp">Load through Anamnesis MCP (exact version)</option>
-        <option value="file">Save to a file the prompt points to</option>
-      </select>
+      <label class="f" for="folder">Project Workspace</label>
+      <div class="browse"><input type="text" id="folder" placeholder="Folder to build in (empty: the current workspace)" spellcheck="false"><button class="b secondary" id="browse" title="Choose a folder">Browse…</button></div>
+      <div class="help">The agent builds the project in this folder. The AI Context is loaded through Anamnesis MCP (the exact version).</div>
       <label class="f" for="instructions">What to do <a id="resetInstr" class="edited">reset</a></label>
       <textarea id="instructions" rows="3"></textarea>
-      <label class="f" for="prompt">Prompt <span id="edited" class="edited" hidden>edited · <a id="resetPrompt">regenerate</a></span></label>
-      <textarea id="prompt" class="prompt"></textarea>
+      <label class="f" for="prompt">Prompt <span id="todoInfo" class="edited"></span></label>
+      <textarea id="prompt" class="prompt" readonly></textarea>
     </section>
   </div>
   <div class="row">
@@ -246,7 +274,7 @@ export class BuildPanel {
   const vscode = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  let init = null, harness = null, values = {}, sources = {}, promptEdited = false, seq = 0;
+  let init = null, harness = null, values = {}, seq = 0;
 
   function opts(id) { return init.harnesses.find((h) => h.id === id); }
   function fieldDefault(f) { return f.type === "params" ? {} : f.value; }
@@ -264,9 +292,7 @@ export class BuildPanel {
         else if (f.type === "text") values[id][f.id] = typeof s === "string" ? s : f.value;
         else values[id][f.id] = s && typeof s === "object" ? Object.assign({}, s) : {};
       }
-      sources[id] = (init.stored[id] && init.stored[id].contextSource) || h.contextSource;
     }
-    $("source").value = sources[id];
     drawCards(); drawFields(); preview();
   }
 
@@ -311,9 +337,9 @@ export class BuildPanel {
   }
 
   function preview() {
-    if (promptEdited || !harness) return;
+    if (!harness) return;
     seq++;
-    vscode.postMessage({ type: "preview", seq: seq, harness: harness, settings: values[harness], contextSource: $("source").value, folder: $("folder").value, instructions: $("instructions").value });
+    vscode.postMessage({ type: "preview", seq: seq, harness: harness, settings: values[harness], folder: $("folder").value, instructions: $("instructions").value });
   }
 
   document.addEventListener("click", (e) => {
@@ -334,31 +360,33 @@ export class BuildPanel {
   document.addEventListener("input", (e) => {
     if (e.target.dataset && e.target.dataset.f && e.target.type === "text") { values[harness][e.target.dataset.f] = e.target.value; preview(); }
   });
-  $("source").addEventListener("change", () => { sources[harness] = $("source").value; preview(); });
-  $("folder").addEventListener("change", preview);
+  $("folder").addEventListener("input", preview);
+  $("browse").addEventListener("click", () => vscode.postMessage({ type: "browse", folder: $("folder").value }));
   $("instructions").addEventListener("input", preview);
-  $("prompt").addEventListener("input", () => { promptEdited = true; $("edited").hidden = false; });
-  $("resetPrompt").addEventListener("click", () => { promptEdited = false; $("edited").hidden = true; preview(); });
   $("resetInstr").addEventListener("click", () => { $("instructions").value = init.defaultInstructions; preview(); });
   $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
   $("open").addEventListener("click", () => {
     if (!harness) return;
-    vscode.postMessage({ type: "open", harness: harness, settings: values[harness], contextSource: $("source").value, folder: $("folder").value, instructions: $("instructions").value, prompt: $("prompt").value });
+    vscode.postMessage({ type: "open", harness: harness, settings: values[harness], folder: $("folder").value, instructions: $("instructions").value });
   });
 
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (!m) return;
     if (m.type === "init") {
-      init = m; values = {}; sources = {}; promptEdited = false; $("edited").hidden = true;
+      init = m; values = {};
       const t = m.target;
       $("title").textContent = "Build " + t.projectName + " v" + t.version + (t.version === t.latestVersion ? " (latest)" : " (latest is v" + t.latestVersion + ")");
-      $("folder").innerHTML = '<option value="">This workspace (let the agent decide)</option>' + m.folders.map((f) => '<option value="' + esc(f.value) + '"' + (f.value === m.folder ? " selected" : "") + ">" + esc(f.label) + " — " + esc(f.value) + "</option>").join("");
+      $("folder").value = m.folder || "";
+      $("todoInfo").textContent = m.todos ? "· TODO list: " + m.todos.completed + " of " + m.todos.total + " completed; the build records its progress there" : "";
       $("instructions").value = m.instructions;
       if (m.harness) selectHarness(m.harness);
       else { drawCards(); $("fields").innerHTML = '<p class="help">None of the supported harnesses is available in this IDE.</p>'; $("open").disabled = true; }
+    } else if (m.type === "folder") {
+      $("folder").value = m.folder;
+      preview();
     } else if (m.type === "prompt") {
-      if (m.seq === seq && !promptEdited) $("prompt").value = m.prompt;
+      if (m.seq === seq) $("prompt").value = m.prompt;
     } else if (m.type === "status") {
       $("open").disabled = !!m.running;
       $("status").className = "status" + (m.error ? " err" : "");

@@ -5,9 +5,6 @@
 
 export type HarnessId = "claude-code" | "cursor" | "copilot" | "codex";
 
-/** How the agent gets the AI Context. */
-export type ContextSource = "mcp" | "file";
-
 export interface FieldOption {
   value: string;
   label: string;
@@ -49,8 +46,6 @@ export interface HarnessOptions {
   /** Why it is not available (shown on a disabled card). */
   reason?: string;
   fields: Field[];
-  /** Default context source for this harness. */
-  contextSource: ContextSource;
   /** Notes shown under the settings (what can't be applied automatically, ...). */
   notes: string[];
 }
@@ -69,7 +64,6 @@ export interface BuildRequest {
   target: BuildTarget;
   harness: HarnessId;
   settings: HarnessSettings;
-  contextSource: ContextSource;
   workspaceFolder: string;
   instructions: string;
   /** The final prompt (possibly edited by the user in the popup). */

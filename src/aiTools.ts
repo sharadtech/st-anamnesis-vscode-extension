@@ -233,6 +233,8 @@ own a graph with the same project name without clashing.
 - \`list_project_context_versions(key)\` - versions with date, source, mode, tokens and change summary (no text).
 - \`get_project_context_versions(key, versions, format?)\` - read 1 to 5 versions at once; \`format: "diff"\` returns unified diffs, \`"both"\` texts and diffs.
 - \`list_project_contexts\` - stored AI Context keys with latest version, token estimate and a short preview.
+- \`get_build_progress(key, version?)\` - the TODO list of an AI Context (plan front-matter \`todos\` or \`- [ ]\` checklists) with each item's status and the \`next\` item to work on.
+- \`update_build_progress(key, version?, updates)\` - set TODO items to \`in_progress\` / \`completed\` / \`cancelled\` while building. Changes only the status markers, in place, without a new version.
 
 ## AI Context
 
@@ -286,6 +288,19 @@ environment variables.
 - When the prompt asks to compare versions or what changed, call
   \`get_project_context_versions(key, [a, b], "diff")\` (or \`"both"\` when you need the full
   texts), then act on the differences (for example restore lost facts with a merge save).
+
+### Building a project from an AI Context (resume where it stopped)
+
+When you build a project from an AI Context (for example a prompt from the Anamnesis **Build** button) and
+that AI Context has a TODO list:
+
+1. Call \`get_build_progress(key, version)\` before you start. Items marked \`completed\` are done: do not redo
+   them. Continue from \`next\` (an item left \`in_progress\` by an interrupted run, else the first pending one).
+2. Set an item to \`in_progress\` with \`update_build_progress\` when you start it, and to \`completed\` as soon as
+   it is implemented and tested. Update after **every** item, not only at the end, so an interrupted build can
+   resume from the TODO list.
+3. Use \`cancelled\` for items that turn out not to be needed, and say why in your reply.
+4. Use the same \`version\` the prompt names in every call.
 
 ### Requests
 

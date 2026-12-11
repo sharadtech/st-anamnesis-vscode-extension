@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bracketedPaste, buildPrompt, contextFileName } from "../src/build/prompt";
+import { bracketedPaste, buildPrompt } from "../src/build/prompt";
 import { cursorModelSwitchArg, parseCodexConfig, parseCodexModels, parseCursorCatalog } from "../src/build/catalogs";
 import { claudeArgs } from "../src/build/claudeCode";
 import { codexArgs } from "../src/build/codex";
@@ -11,32 +11,33 @@ import codexCache from "./fixtures/build/codex-models-cache.json";
 
 const target = { recordId: "r1", projectName: "my-proj", version: 7, latestVersion: 9 };
 
-test("build prompt: MCP reference names the exact version and the folder", () => {
-  const p = buildPrompt({ target, contextSource: "mcp", workspaceFolder: "/w/my-proj", instructions: "Do it." });
+test("build prompt: loads the exact version through MCP and names the project workspace", () => {
+  const p = buildPrompt({ target, workspaceFolder: "/w/my-proj", instructions: "Do it." });
   assert.match(p, /fetch the project context against the key = my-proj/);
   assert.match(p, /get_project_context with key "my-proj" and version 7/);
-  assert.match(p, /build it in the workspace folder \/w\/my-proj\./);
+  assert.match(p, /build it in the project workspace \/w\/my-proj\./);
   assert.ok(p.endsWith("Do it."));
   assert.ok(!p.includes("ultracode"));
+  assert.ok(!p.includes("get_build_progress"), "no TODO list: no progress tracking");
 });
 
-test("build prompt: file source, latest label, ultracode keyword, no folder", () => {
+test("build prompt: TODO list -> resume from progress and record it; ultracode; no folder", () => {
   const p = buildPrompt({
     target: { ...target, version: 9 },
-    contextSource: "file",
     workspaceFolder: "",
     instructions: "  ",
-    contextFile: "/tmp/x/my-proj-v9.md",
+    todos: { total: 12, completed: 5 },
     ultracode: true,
   });
-  assert.match(p, /from the file \/tmp\/x\/my-proj-v9\.md/);
-  assert.match(p, /version 9, the latest/);
   assert.match(p, /build it in this workspace\./);
+  assert.match(p, /It has a TODO list \(12 items, 5 completed\)/);
+  assert.match(p, /call get_build_progress \(key "my-proj", version 9\) before you start and continue from the item it reports as next/);
+  assert.match(p, /update_build_progress \(key "my-proj", version 9\) to set each item to "in_progress"/);
+  assert.match(p, /resumes from these statuses/);
   assert.ok(p.endsWith("\n\nultracode"));
 });
 
-test("context file name and bracketed paste", () => {
-  assert.equal(contextFileName({ ...target, projectName: "St Ck / Server" }), "St-Ck-Server-v7.md");
+test("bracketed paste", () => {
   const pasted = bracketedPaste("a\r\nb\x1b[201~c");
   assert.equal(pasted, "\x1b[200~a\nbc\x1b[201~");
 });
@@ -90,6 +91,11 @@ test("CLI arguments: Claude Code and Codex", () => {
   assert.deepEqual(claudeArgs({ model: "opus", customModel: " claude-opus-5-5 ", effort: "" }, ""), ["--model", "claude-opus-5-5"]);
   assert.deepEqual(claudeArgs({}, ""), []);
   assert.deepEqual(codexArgs({ model: "gpt-6-astra", params: { effort: "xhigh" } }), ["-m", "gpt-6-astra", "-c", 'model_reasoning_effort="xhigh"']);
+  // The Anamnesis MCP gateway is added for the session only; the token comes from an env variable.
+  assert.deepEqual(codexArgs({}, "http://127.0.0.1:17841/graph/mcp"), [
+    "-c", 'mcp_servers.anamnesis.url="http://127.0.0.1:17841/graph/mcp"',
+    "-c", 'mcp_servers.anamnesis.bearer_token_env_var="ANAMNESIS_MCP_TOKEN"',
+  ]);
   assert.deepEqual(codexArgs({ model: "" }), []);
 });
 

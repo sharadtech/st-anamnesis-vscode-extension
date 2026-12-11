@@ -8,6 +8,7 @@ import {
   updateAiContext,
 } from "./api";
 import { tokenLabel } from "./contextTokens";
+import { parseTodos, summarizeTodos } from "./contextTodos";
 import { diffWithDraft, relativeTime } from "./aiContextVersions";
 
 export type AiContextPanelMode = "view" | "edit";
@@ -114,7 +115,12 @@ export class AiContextPanel {
         this._panel.webview.postMessage({
           type: "view",
           projectName,
-          meta: [shown ? `v${shown}${shown === latest ? " (latest)" : ` · latest is v${latest}`}` : "", tokenLabel(tokens), info]
+          meta: [
+            shown ? `v${shown}${shown === latest ? " (latest)" : ` · latest is v${latest}`}` : "",
+            tokenLabel(tokens),
+            todoLabel(context),
+            info,
+          ]
             .filter(Boolean)
             .join(" · "),
           versioned,
@@ -450,6 +456,13 @@ function editScript(): string {
         }
       });
     })();`;
+}
+
+/** "TODO 5/12 completed" for an AI Context with a TODO list (build progress), else "". */
+function todoLabel(text: string): string {
+  const s = summarizeTodos(parseTodos(text));
+  if (!s.total) return "";
+  return `TODO ${s.completed}/${s.total} completed${s.inProgress ? ` (${s.inProgress} in progress)` : ""}`;
 }
 
 export function mermaidExtensionInstalled(): boolean {

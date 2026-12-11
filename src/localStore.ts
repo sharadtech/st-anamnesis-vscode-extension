@@ -4,6 +4,7 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { mergeMarkdown } from "./contextMerge";
 import { countAiContextTokens } from "./contextTokens";
+import { applyTodoStatuses, ApplyResult, TodoUpdate } from "./contextTodos";
 import type {
   AiContextMergeReport,
   AiContextRow,
@@ -597,6 +598,40 @@ export function getAiContextVersion(id: string, requested?: number): LocalAiCont
   const latest = metas[0]?.version ?? 0;
   const n = requested === undefined || requested === 0 ? latest : requested < 0 ? latest + requested : requested;
   return readVersions(id).find((v) => v.version === n);
+}
+
+/**
+ * Build progress: sets TODO statuses in one version's text in place (no new version), as the cloud does.
+ * Undefined when the record or version does not exist.
+ */
+export function updateTodoStatusesInPlace(
+  id: string,
+  requested: number | undefined,
+  updates: TodoUpdate[]
+): { version: number; isLatest: boolean; result: ApplyResult; text: string } | undefined {
+  const target = getAiContextVersion(id, requested);
+  if (!target) return undefined;
+  return withLock(() => {
+    const { rows } = readAiContexts();
+    const row = rows.find((r) => r._id === id);
+    const versions = readVersions(id);
+    const v = versions.find((x) => x.version === target.version);
+    if (!row || !v) return undefined;
+    const isLatest = Number(row.version) === v.version;
+    const result = applyTodoStatuses(v.context, updates);
+    if (!result.changed.length) return { version: v.version, isLatest, result, text: v.context };
+    v.context = result.text;
+    v.size = result.text.length;
+    v.tokens = countAiContextTokens(result.text);
+    writeVersions(id, versions);
+    if (isLatest) {
+      row.context = result.text;
+      row.size = v.size;
+      row.tokens = v.tokens;
+      writeRows(aiContextFile(), rows);
+    }
+    return { version: v.version, isLatest, result, text: result.text };
+  });
 }
 
 /** Local versions oldest first (sync uploads them in this order). */

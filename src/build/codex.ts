@@ -4,17 +4,19 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { CodexModel, codexTrusts, parseCodexConfig, parseCodexModels } from "./catalogs";
 import { HarnessAdapter, HarnessContext, record, str } from "./harness";
-import { clipboardFallback, findOnPath, isExecutable, openCliTerminal } from "./terminalPaste";
+import { findOnPath, isExecutable, openCliTerminal } from "./terminalPaste";
+import { getCredentialsMcpInfo } from "../credentialsMcpServer";
 import type { BuildRequest, HarnessOptions, HarnessSettings, ModelParam } from "./types";
 
 /**
  * OpenAI Codex.
  * - Terminal (default): the CLI bundled in the Codex extension (openai.chatgpt, bin/<platform>/codex) or
  *   `codex` on PATH, with -m <model> and -c model_reasoning_effort=<level>; prompt pasted without Enter.
- * - Codex sidebar: the extension offers no way to fill in a prompt from outside, so the sidebar is opened and
- *   the prompt goes to the clipboard.
+ * - The Anamnesis MCP server (this IDE's local gateway) is added for that session only with -c overrides and a
+ *   bearer token in an environment variable, so the agent loads the AI Context through MCP like the other
+ *   harnesses; ~/.codex/config.toml is not changed.
+ * - The Codex sidebar is not offered: it can't take a prompt, model, effort or MCP server from outside.
  * Models and their reasoning levels come from ~/.codex/models_cache.json, defaults from ~/.codex/config.toml.
- * Codex has no Anamnesis MCP server registered, so the AI Context is passed as a file.
  */
 
 const EXTENSION_ID = "openai.chatgpt";
@@ -55,9 +57,19 @@ function codexModels(): { models: CodexModel[]; model?: string; effort?: string 
   return { models, ...config };
 }
 
-/** CLI arguments for the terminal route (exported for tests). */
-export function codexArgs(s: HarnessSettings): string[] {
+export const CODEX_MCP_TOKEN_ENV = "ANAMNESIS_MCP_TOKEN";
+
+/** CLI arguments (exported for tests). `mcpUrl`: the Anamnesis gateway to add for this session. */
+export function codexArgs(s: HarnessSettings, mcpUrl?: string): string[] {
   const args: string[] = [];
+  if (mcpUrl) {
+    args.push(
+      "-c",
+      `mcp_servers.anamnesis.url=${JSON.stringify(mcpUrl)}`,
+      "-c",
+      `mcp_servers.anamnesis.bearer_token_env_var=${JSON.stringify(CODEX_MCP_TOKEN_ENV)}`
+    );
+  }
   const model = str(s.model);
   const effort = record(s.params).effort;
   if (model) args.push("-m", model);
@@ -69,12 +81,7 @@ export const codex: HarnessAdapter = {
   id: "codex",
 
   async options(_ctx: HarnessContext): Promise<HarnessOptions> {
-    const ext = vscode.extensions.getExtension(EXTENSION_ID);
     const cli = codexCli();
-    const routes = [
-      ...(cli ? [{ value: "terminal", label: "Terminal (applies model and effort)" }] : []),
-      ...(ext ? [{ value: "sidebar", label: "Codex sidebar (prompt on the clipboard)" }] : []),
-    ];
     const { models, model, effort } = codexModels();
     const byModel: Record<string, ModelParam[]> = Object.fromEntries(
       models.map((m) => [
@@ -95,11 +102,9 @@ export const codex: HarnessAdapter = {
       id: "codex",
       label: "Codex",
       summary: "New Codex session with your model and reasoning effort; the prompt is typed in.",
-      available: routes.length > 0,
-      ...(routes.length ? {} : { reason: "Install the Codex extension (or the codex CLI)." }),
-      contextSource: "file",
+      available: !!cli,
+      ...(cli ? {} : { reason: "Install the Codex extension (or the codex CLI)." }),
       fields: [
-        { id: "route", type: "select", label: "Open in", options: routes, value: routes[0]?.value ?? "terminal" },
         {
           id: "model",
           type: "select",
@@ -112,20 +117,13 @@ export const codex: HarnessAdapter = {
         { id: "params", type: "params", label: "Model settings", modelField: "model", byModel, value: {} },
       ],
       notes: [
-        "Codex has no Anamnesis MCP server, so the AI Context is saved to a file the prompt points to.",
-        "Codex sidebar: model and effort can't be set from outside; choose them in Codex, then paste the prompt.",
+        "Opens the Codex CLI in a terminal with this model and effort. The Anamnesis MCP server is added for this session only (your Codex config is not changed).",
       ],
     };
   },
 
   async open(req: BuildRequest, _ctx: HarnessContext) {
     const name = `${req.target.projectName} v${req.target.version}`;
-    if (str(req.settings.route) === "sidebar") {
-      await vscode.commands.executeCommand("chatgpt.newCodexPanel").then(undefined, () =>
-        vscode.commands.executeCommand("chatgpt.openSidebar")
-      );
-      return { message: await clipboardFallback("the new Codex chat", req.prompt), clipboard: true };
-    }
     const cli = codexCli();
     if (!cli) throw new Error("The Codex CLI was not found (install the Codex extension).");
     let toml = "";
@@ -135,11 +133,13 @@ export const codex: HarnessAdapter = {
       /* no config: not trusted */
     }
     const trusted = codexTrusts(toml, req.workspaceFolder);
+    const mcp = getCredentialsMcpInfo();
     await openCliTerminal({
       name: `Codex · ${name}`,
       cwd: req.workspaceFolder,
       cliPath: cli,
-      args: codexArgs(req.settings),
+      args: codexArgs(req.settings, mcp?.graphUrl),
+      env: mcp ? { [CODEX_MCP_TOKEN_ENV]: mcp.token } : undefined,
       text: req.prompt,
       paste: trusted,
     });

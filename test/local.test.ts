@@ -244,10 +244,29 @@ test("skill text: merge by default, removeSections, versions and Mermaid guidanc
     "get_project_context_versions(key, [a, b], \"diff\")",
     "list_project_context_versions",
     "```mermaid",
+    "get_build_progress(key, version)",
+    "Update after **every** item",
     "sequenceDiagram",
     'Use `mode: "replace"` **only** when the user explicitly asks',
   ]) {
     assert.ok(md.includes(needle), `skill mentions ${needle}`);
   }
   assert.ok(!md.includes("\\`"), "no stray escaped backticks");
+});
+
+test("local MCP build progress: read TODOs, update in place, no new version", () => {
+  const plan = "---\ntodos:\n  - id: api\n    content: Build the API\n    status: pending\n---\n# P\n\n- [ ] Tests\n";
+  tool("context-save", { project: "progress-proj", context: plan, mode: "replace" });
+  const g = tool("get_build_progress", { key: "progress-proj" });
+  assert.equal(g.total, 2);
+  assert.equal(g.next.id, "api");
+  const u = tool("update_build_progress", { key: "progress-proj", updates: [{ id: "api", status: "completed" }, { text: "tests", status: "in_progress" }] });
+  assert.equal(u.changed.length, 2);
+  assert.equal(u.next.id, "todo-1");
+  const latest = tool("get_project_context", { key: "progress-proj" });
+  assert.equal(latest.version, 1, "no new version");
+  assert.match(latest.context, /status: completed/);
+  assert.match(latest.context, /- \[~\] Tests/);
+  assert.equal(tool("list_project_context_versions", { key: "progress-proj" }).versions.length, 1);
+  assert.match(tool("get_build_progress", { key: "missing-proj" }), /No AI Context is stored/);
 });

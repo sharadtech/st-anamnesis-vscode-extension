@@ -99,7 +99,6 @@ export const cursor: HarnessAdapter = {
       id: "cursor" as const,
       label: "Cursor",
       summary: "New Cursor chat with your mode, model, context, effort and fast settings; the prompt is typed in.",
-      contextSource: "mcp" as const,
     };
     if (!available) {
       return {

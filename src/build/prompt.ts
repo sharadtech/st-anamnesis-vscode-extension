@@ -1,4 +1,4 @@
-import type { BuildTarget, ContextSource } from "./types";
+import type { BuildTarget } from "./types";
 
 /** Default "what to do" text (setting anamnesis.build.defaultInstructions overrides it). */
 export const DEFAULT_BUILD_INSTRUCTIONS =
@@ -7,47 +7,44 @@ export const DEFAULT_BUILD_INSTRUCTIONS =
 
 export interface PromptInput {
   target: BuildTarget;
-  contextSource: ContextSource;
-  /** Workspace folder the agent should build in. */
+  /** Project workspace folder the agent should build in ("" = the current workspace). */
   workspaceFolder: string;
   instructions: string;
-  /** Path of the AI Context file (contextSource "file"). */
-  contextFile?: string;
+  /** TODO items in that AI Context version (see contextTodos.ts); progress tracking is asked for when > 0. */
+  todos?: { total: number; completed: number };
   /** Claude Code: add the `ultracode` keyword (multi-agent orchestration). */
   ultracode?: boolean;
 }
 
-const versionLabel = (t: BuildTarget) =>
-  t.version && t.version === t.latestVersion ? `version ${t.version}, the latest` : t.version ? `version ${t.version}` : "the latest version";
-
 /**
- * The prompt typed into the harness. With "mcp" the agent loads the exact version through the Anamnesis MCP
- * tools (registered by Install MCP & Skill); with "file" it reads a Markdown file written by the extension.
+ * The prompt typed into the harness. The agent loads the exact AI Context version through the Anamnesis MCP
+ * tools (registered by Install MCP & Skill; passed on the command line for Codex). When the AI Context has a
+ * TODO list, the agent records progress in it (get_build_progress / update_build_progress), so an interrupted
+ * build resumes where it stopped.
  */
 export function buildPrompt(p: PromptInput): string {
-  const where = p.workspaceFolder ? ` in the workspace folder ${p.workspaceFolder}` : " in this workspace";
-  const lines: string[] = [];
-  if (p.contextSource === "file") {
+  const t = p.target;
+  const where = p.workspaceFolder ? ` in the project workspace ${p.workspaceFolder}` : " in this workspace";
+  const lines: string[] = [
+    `Use Anamnesis and fetch the project context against the key = ${t.projectName}` +
+      (t.version ? ` (version ${t.version}: call get_project_context with key "${t.projectName}" and version ${t.version}).` : "."),
+    `Treat that AI Context as the specification and build it${where}.`,
+  ];
+  const todos = p.todos;
+  if (todos && todos.total > 0) {
+    const versionArg = t.version ? `, version ${t.version}` : "";
     lines.push(
-      `Read the Anamnesis AI Context for "${p.target.projectName}" (${versionLabel(p.target)}) from the file ${p.contextFile ?? "<file>"}.`
-    );
-  } else {
-    lines.push(
-      `Use Anamnesis and fetch the project context against the key = ${p.target.projectName}` +
-        (p.target.version ? ` (version ${p.target.version}: call get_project_context with key "${p.target.projectName}" and version ${p.target.version}).` : ".")
+      `It has a TODO list (${todos.total} item${todos.total === 1 ? "" : "s"}, ${todos.completed} completed). Track the build in it: ` +
+        `call get_build_progress (key "${t.projectName}"${versionArg}) before you start and continue from the item it reports as next; ` +
+        "completed items are already done, so do not redo them. " +
+        `Call update_build_progress (key "${t.projectName}"${versionArg}) to set each item to "in_progress" when you start it and to "completed" as soon as it is implemented and tested. ` +
+        "If the build stops, the next run resumes from these statuses."
     );
   }
-  lines.push(`Treat that AI Context as the specification and build it${where}.`);
   const extra = (p.instructions ?? "").trim();
   if (extra) lines.push(extra);
   if (p.ultracode) lines.push("ultracode");
   return lines.join("\n\n");
-}
-
-/** File name for a context file: "<project>-v<N>.md" with unsafe characters replaced. */
-export function contextFileName(t: BuildTarget): string {
-  const base = t.projectName.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "ai-context";
-  return `${base}-v${t.version || "latest"}.md`;
 }
 
 /**

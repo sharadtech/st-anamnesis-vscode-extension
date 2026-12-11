@@ -6,6 +6,7 @@
  */
 import { createTwoFilesPatch } from "diff";
 import * as local from "./localStore";
+import { parseTodos, summarizeTodos, TODO_STATUSES, TodoUpdate } from "./contextTodos";
 
 interface QNode {
   id: string;
@@ -509,6 +510,50 @@ function getProjectContextVersions(a: Record<string, unknown>) {
   };
 }
 
+function getBuildProgress(a: Record<string, unknown>) {
+  const key = str(a.key || a.project);
+  const row = local.findAiContextByProject(key);
+  if (!row) return `No AI Context is stored for key "${key}".`;
+  const v = local.getAiContextVersion(row._id, intOrUndefined(a.version));
+  if (!v) return `Version ${str(a.version)} of "${row.projectName}" is not available.`;
+  const items = parseTodos(v.context);
+  const summary = summarizeTodos(items);
+  return {
+    mode: "local",
+    key: row.projectName,
+    version: v.version,
+    ...summary,
+    next: summary.next ? { id: summary.next.id, text: summary.next.text, status: summary.next.status } : null,
+    items: items.map((i) => ({ id: i.id, text: i.text, status: i.status })),
+    ...(items.length ? {} : { note: 'This AI Context has no TODO list (no front-matter todos and no "- [ ]" items).' }),
+  };
+}
+
+function updateBuildProgress(a: Record<string, unknown>) {
+  const key = str(a.key || a.project);
+  const row = local.findAiContextByProject(key);
+  if (!row) return `No AI Context is stored for key "${key}".`;
+  const updates: TodoUpdate[] = (Array.isArray(a.updates) ? a.updates : [])
+    .filter((u: any) => u && typeof u === "object")
+    .map((u: any) => ({ id: u.id ? str(u.id) : undefined, text: u.text ? str(u.text) : undefined, status: str(u.status) as TodoUpdate["status"] }));
+  if (!updates.length) throw new Error("`updates` must list at least one item.");
+  const r = local.updateTodoStatusesInPlace(row._id, intOrUndefined(a.version), updates);
+  if (!r) return `Version ${str(a.version)} of "${row.projectName}" is not available.`;
+  const summary = summarizeTodos(parseTodos(r.text));
+  return {
+    mode: "local",
+    key: row.projectName,
+    version: r.version,
+    isLatest: r.isLatest,
+    changed: r.result.changed,
+    ...(r.result.unchanged.length ? { unchanged: r.result.unchanged } : {}),
+    ...(r.result.notFound.length ? { notFound: r.result.notFound } : {}),
+    total: summary.total,
+    completed: summary.completed,
+    next: summary.next ? { id: summary.next.id, text: summary.next.text, status: summary.next.status } : null,
+  };
+}
+
 function listProjectContexts() {
   const rows = local.listAiContexts();
   return {
@@ -617,6 +662,50 @@ export const LOCAL_GRAPH_TOOLS: LocalToolDef[] = [
       required: ["key", "versions"],
     },
     run: getProjectContextVersions,
+  },
+  {
+    name: "get_build_progress",
+    description:
+      "Read the TODO list of a project's AI Context (plan front-matter `todos` or Markdown checklists `- [ ]`) with the status of every item, for building the project from that AI Context. " +
+      "Call it before you start building and whenever you resume: continue from `next` (the first item in progress, else the first pending one); items marked completed are done.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: S("Project name / key."),
+        version: { type: "integer", description: "The AI Context version being built (omit for the latest)." },
+      },
+      required: ["key"],
+    },
+    run: getBuildProgress,
+  },
+  {
+    name: "update_build_progress",
+    description:
+      'Record build progress in a project\'s AI Context TODO list: set an item to "in_progress" when you start it and to "completed" as soon as it is implemented and tested ("cancelled" if it is dropped). ' +
+      "Only the status markers change, in place, without creating a new version, so an interrupted build can resume where it stopped. Update after every item, not only at the end.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: S("Project name / key."),
+        version: { type: "integer", description: "The AI Context version being built (omit for the latest)." },
+        updates: {
+          type: "array",
+          minItems: 1,
+          maxItems: 100,
+          items: {
+            type: "object",
+            properties: {
+              id: S("Item id from get_build_progress (front-matter id or todo-N)."),
+              text: S("Item wording, when you do not have the id."),
+              status: { type: "string", enum: TODO_STATUSES, description: "New status." },
+            },
+            required: ["status"],
+          },
+        },
+      },
+      required: ["key", "updates"],
+    },
+    run: updateBuildProgress,
   },
   {
     name: "list_project_contexts",

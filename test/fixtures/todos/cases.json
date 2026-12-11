@@ -1,0 +1,247 @@
+[
+  {
+    "name": "front matter todos: start one, complete another, insert a missing status",
+    "text": "---\nname: Plan\ntodos:\n  - id: server\n    content: \"Build the API\"\n    status: pending\n  - id: client\n    content: Build the UI\n    status: in_progress\n  - id: docs\n    content: 'Write docs'\nisProject: false\n---\n\n# Plan\n\nBody.\n",
+    "updates": [
+      {
+        "id": "server",
+        "status": "in_progress"
+      },
+      {
+        "id": "client",
+        "status": "completed"
+      },
+      {
+        "id": "docs",
+        "status": "pending"
+      },
+      {
+        "text": "write DOCS",
+        "status": "completed"
+      }
+    ],
+    "expected": {
+      "before": [
+        [
+          "server",
+          "pending",
+          "Build the API"
+        ],
+        [
+          "client",
+          "in_progress",
+          "Build the UI"
+        ],
+        [
+          "docs",
+          "pending",
+          "Write docs"
+        ]
+      ],
+      "text": "---\nname: Plan\ntodos:\n  - id: server\n    content: \"Build the API\"\n    status: in_progress\n  - id: client\n    content: Build the UI\n    status: completed\n  - id: docs\n    status: completed\n    content: 'Write docs'\nisProject: false\n---\n\n# Plan\n\nBody.\n",
+      "changed": [
+        {
+          "id": "server",
+          "text": "Build the API",
+          "from": "pending",
+          "to": "in_progress"
+        },
+        {
+          "id": "client",
+          "text": "Build the UI",
+          "from": "in_progress",
+          "to": "completed"
+        },
+        {
+          "id": "docs",
+          "text": "Write docs",
+          "from": "pending",
+          "to": "completed"
+        }
+      ],
+      "unchanged": [
+        "docs"
+      ],
+      "notFound": [],
+      "summary": {
+        "total": 3,
+        "completed": 2,
+        "inProgress": 1,
+        "pending": 0,
+        "cancelled": 0,
+        "next": "server"
+      }
+    }
+  },
+  {
+    "name": "checklists: ids in order, code fences ignored, match by text",
+    "text": "# Build\n\n- [ ] Create schema\n- [x] Add routes\n  - [ ] Nested step\n\n```md\n- [ ] not a todo\n```\n\n1. [ ] Numbered item\n",
+    "updates": [
+      {
+        "id": "todo-1",
+        "status": "completed"
+      },
+      {
+        "text": "nested step",
+        "status": "in_progress"
+      },
+      {
+        "id": "todo-4",
+        "status": "cancelled"
+      },
+      {
+        "id": "todo-9",
+        "status": "completed"
+      },
+      {
+        "text": "Add routes",
+        "status": "completed"
+      }
+    ],
+    "expected": {
+      "before": [
+        [
+          "todo-1",
+          "pending",
+          "Create schema"
+        ],
+        [
+          "todo-2",
+          "completed",
+          "Add routes"
+        ],
+        [
+          "todo-3",
+          "pending",
+          "Nested step"
+        ],
+        [
+          "todo-4",
+          "pending",
+          "Numbered item"
+        ]
+      ],
+      "text": "# Build\n\n- [x] Create schema\n- [x] Add routes\n  - [~] Nested step\n\n```md\n- [ ] not a todo\n```\n\n1. [-] Numbered item\n",
+      "changed": [
+        {
+          "id": "todo-1",
+          "text": "Create schema",
+          "from": "pending",
+          "to": "completed"
+        },
+        {
+          "id": "todo-3",
+          "text": "Nested step",
+          "from": "pending",
+          "to": "in_progress"
+        },
+        {
+          "id": "todo-4",
+          "text": "Numbered item",
+          "from": "pending",
+          "to": "cancelled"
+        }
+      ],
+      "unchanged": [
+        "todo-2"
+      ],
+      "notFound": [
+        "todo-9"
+      ],
+      "summary": {
+        "total": 4,
+        "completed": 2,
+        "inProgress": 1,
+        "pending": 0,
+        "cancelled": 1,
+        "next": "todo-3"
+      }
+    }
+  },
+  {
+    "name": "both forms together, ambiguous text and unknown status reported",
+    "text": "---\ntodos:\n  - id: a\n    content: Deploy\n    status: completed\n---\n- [ ] Deploy to stage\n- [ ] Deploy to prod\n",
+    "updates": [
+      {
+        "text": "Deploy to",
+        "status": "completed"
+      },
+      {
+        "id": "todo-2",
+        "status": "finished"
+      },
+      {
+        "id": "todo-1",
+        "status": "done"
+      }
+    ],
+    "expected": {
+      "before": [
+        [
+          "a",
+          "completed",
+          "Deploy"
+        ],
+        [
+          "todo-1",
+          "pending",
+          "Deploy to stage"
+        ],
+        [
+          "todo-2",
+          "pending",
+          "Deploy to prod"
+        ]
+      ],
+      "text": "---\ntodos:\n  - id: a\n    content: Deploy\n    status: completed\n---\n- [x] Deploy to stage\n- [ ] Deploy to prod\n",
+      "changed": [
+        {
+          "id": "todo-1",
+          "text": "Deploy to stage",
+          "from": "pending",
+          "to": "completed"
+        }
+      ],
+      "unchanged": [],
+      "notFound": [
+        "Deploy to (matches several items; use its id)",
+        "todo-2 (unknown status \"finished\")"
+      ],
+      "summary": {
+        "total": 3,
+        "completed": 2,
+        "inProgress": 0,
+        "pending": 1,
+        "cancelled": 0,
+        "next": "todo-2"
+      }
+    }
+  },
+  {
+    "name": "no todos at all",
+    "text": "# Just text\n\nNo list here.\n",
+    "updates": [
+      {
+        "id": "x",
+        "status": "completed"
+      }
+    ],
+    "expected": {
+      "before": [],
+      "text": "# Just text\n\nNo list here.\n",
+      "changed": [],
+      "unchanged": [],
+      "notFound": [
+        "x"
+      ],
+      "summary": {
+        "total": 0,
+        "completed": 0,
+        "inProgress": 0,
+        "pending": 0,
+        "cancelled": 0,
+        "next": null
+      }
+    }
+  }
+]

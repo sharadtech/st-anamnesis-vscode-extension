@@ -57,7 +57,6 @@ export const copilot: HarnessAdapter = {
       id: "copilot" as const,
       label: "GitHub Copilot",
       summary: "New Copilot chat with your mode and model (and effort); the prompt is typed in.",
-      contextSource: "mcp" as const,
     };
     if (!available) {
       return {

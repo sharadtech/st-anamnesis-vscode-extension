@@ -80,7 +80,6 @@ export const claudeCode: HarnessAdapter = {
       summary: "New Claude Code session with your model, effort and Ultracode choice; the prompt is typed in, you press Enter.",
       available: routes.length > 0,
       ...(routes.length ? {} : { reason: "Install the Claude Code extension (or the claude CLI)." }),
-      contextSource: "mcp",
       fields: [
         { id: "route", type: "select", label: "Open in", options: routes, value: routes[0]?.value ?? "terminal" },
         { id: "model", type: "select", label: "Model", options: CLAUDE_MODELS, value: "" },
