@@ -4,6 +4,7 @@
  * Tool names and arguments match the cloud server (see the skill text in
  * aiTools.ts).
  */
+import { createTwoFilesPatch } from "diff";
 import * as local from "./localStore";
 
 interface QNode {
@@ -343,27 +344,181 @@ function queryGraph(a: Record<string, unknown>) {
 }
 
 // ------------------------------------------------------------ AI Context
+// KEEP IN SYNC with st-ck-server AnamnesisMcpAiContextTools.ts (cloud): same names, inputs, descriptions.
 
-function contextSave(project: string, context: string) {
+export const AI_CONTEXT_SAVE_GUIDE =
+  'Every save creates a new version (the newest 10 or more are kept). Default mode "merge": the text is merged into the latest version by Markdown heading. A section with the same heading replaces that section, new headings are added, and sections you do not send stay unchanged. ' +
+  'Before saving, call get_project_context to read the latest version. Then send the sections you changed or added, with their exact headings, and list sections whose information is obsolete in removeSections (heading or "Parent > Child") so outdated information is deleted. ' +
+  'Use mode "replace" ONLY when the user explicitly asks to write the context from scratch or not to merge. ' +
+  "Before saving, add Mermaid diagrams (```mermaid flowchart / sequenceDiagram / erDiagram / classDiagram / stateDiagram-v2) wherever they explain architecture, request flows, data models or lifecycles. " +
+  "Pass a one-line changeSummary. The result lists replaced, added, removed and kept sections and the new version number.";
+
+const MAX_VERSIONS_PER_READ = 5;
+const MAX_OUTPUT_CHARS = 400_000;
+
+const intOrUndefined = (v: unknown): number | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  return Number.isInteger(n) ? n : undefined;
+};
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => str(x).trim()).filter(Boolean) : []);
+
+function contextSave(project: string, a: Record<string, unknown>) {
   if (!project.trim()) throw new Error("A project name is required.");
-  if (!context.trim()) throw new Error("`context` must not be empty.");
-  const row = local.saveAiContext({ projectName: project, context });
-  return { saved: true, mode: "local", id: row._id, projectName: row.projectName, updatedAt: row.updatedAt };
+  const context = str(a.context);
+  const removeSections = strings(a.removeSections);
+  if (!context.trim() && !removeSections.length) throw new Error("`context` must not be empty.");
+  const mode = str(a.mode) === "replace" ? "replace" : "merge";
+  const r = local.saveAiContextVersioned({
+    projectName: project,
+    context,
+    mode,
+    source: "mcp",
+    removeSections,
+    baseVersion: intOrUndefined(a.baseVersion),
+    changeSummary: str(a.changeSummary),
+  });
+  if (r.status === "too-large") return `Not saved: the AI Context would be ${r.size} characters; the limit is 500,000.`;
+  if (r.status === "conflict") {
+    return (
+      `Not saved: v${r.latestVersion} of "${r.row.projectName}" was saved after the version you read (v${r.baseVersion}). ` +
+      "Read the latest with get_project_context, keep its changes, and save again with baseVersion set to the latest version."
+    );
+  }
+  if (r.status === "not-found") return "Not saved: AI Context not found.";
+  return {
+    saved: r.status !== "unchanged",
+    status: r.status,
+    mode: "local",
+    saveMode: mode,
+    project: r.row.projectName,
+    id: r.row._id,
+    version: r.version,
+    previousVersion: r.previousVersion,
+    tokens: r.row.tokens,
+    updatedAt: r.row.updatedAt,
+    ...(r.concurrentChange
+      ? { concurrentChange: true, note: `v${r.mergedOnto} was saved after your baseVersion; your sections were merged on top of it.` }
+      : {}),
+    ...(r.mergeReport ? { mergeReport: r.mergeReport } : {}),
+    ...(r.status === "unchanged" ? { note: "The merged text equals the latest version; no new version was created." } : {}),
+  };
 }
+
+const versionMeta = (v: local.LocalAiContextVersion) => ({
+  version: v.version,
+  createdAt: v.createdAt,
+  createdBy: v.createdBy,
+  source: v.source,
+  saveMode: v.mode,
+  tokens: v.tokens,
+  size: v.size,
+  changeSummary: v.changeSummary,
+});
 
 function getProjectContext(a: Record<string, unknown>) {
   const key = str(a.key || a.project);
   const row = local.findAiContextByProject(key);
-  if (!row) return { found: false, key };
-  return { found: true, key: row.projectName, context: row.context, updatedAt: row.updatedAt };
+  if (!row) return `No AI Context is stored for key "${key}".`;
+  const all = local.listAiContextVersions(row._id);
+  const latest = all[0]?.version ?? 0;
+  const v = local.getAiContextVersion(row._id, intOrUndefined(a.version));
+  if (!v) {
+    return `Version ${str(a.version)} of "${row.projectName}" is not available. Available versions: ${all.map((x) => x.version).join(", ")}.`;
+  }
+  return {
+    mode: "local",
+    key: row.projectName,
+    ...versionMeta(v),
+    latestVersion: latest,
+    isLatest: v.version === latest,
+    versionsAvailable: all.map((x) => x.version),
+    updatedAt: v.version === latest ? row.updatedAt : v.createdAt,
+    context: v.context,
+  };
+}
+
+function listProjectContextVersions(a: Record<string, unknown>) {
+  const key = str(a.key || a.project);
+  const row = local.findAiContextByProject(key);
+  if (!row) return `No AI Context is stored for key "${key}".`;
+  const versions = local.listAiContextVersions(row._id);
+  return {
+    mode: "local",
+    key: row.projectName,
+    latestVersion: versions[0]?.version ?? 0,
+    versionsKept: local.LOCAL_KEEP_VERSIONS,
+    versions,
+  };
+}
+
+function getProjectContextVersions(a: Record<string, unknown>) {
+  const key = str(a.key || a.project);
+  const row = local.findAiContextByProject(key);
+  if (!row) return `No AI Context is stored for key "${key}".`;
+  const requested = (Array.isArray(a.versions) ? a.versions : []).map(intOrUndefined).filter((n): n is number => n !== undefined);
+  if (!requested.length || requested.length > MAX_VERSIONS_PER_READ) {
+    throw new Error(`\`versions\` must list 1 to ${MAX_VERSIONS_PER_READ} version numbers.`);
+  }
+  const all = local.listAiContextVersions(row._id);
+  const latest = all[0]?.version ?? 0;
+  const wanted = [...new Set(requested.map((n) => (n === 0 ? latest : n < 0 ? latest + n : n)))].sort((x, y) => x - y);
+  const rows: local.LocalAiContextVersion[] = [];
+  const missing: number[] = [];
+  for (const n of wanted) {
+    const v = local.getAiContextVersion(row._id, n);
+    if (v) rows.push(v);
+    else missing.push(n);
+  }
+  const fmt = ["diff", "both"].includes(str(a.format)) ? str(a.format) : "full";
+  let budget = MAX_OUTPUT_CHARS;
+  const clip = (text: string) => {
+    if (text.length <= budget) {
+      budget -= text.length;
+      return { text, truncated: false };
+    }
+    const part = text.slice(0, Math.max(0, budget));
+    budget = 0;
+    return { text: part, truncated: true };
+  };
+  const diffs =
+    fmt === "full"
+      ? []
+      : rows.slice(1).map((v, i) => {
+          const prev = rows[i];
+          const c = clip(
+            createTwoFilesPatch(`${row.projectName} v${prev.version}`, `${row.projectName} v${v.version}`, prev.context, v.context, "", "", { context: 3 })
+          );
+          return { from: prev.version, to: v.version, patch: c.text, ...(c.truncated ? { truncated: true } : {}) };
+        });
+  const versions = rows.map((v) => {
+    if (fmt === "diff") return versionMeta(v);
+    const c = clip(v.context);
+    return { ...versionMeta(v), context: c.text, ...(c.truncated ? { truncated: true } : {}) };
+  });
+  return {
+    mode: "local",
+    key: row.projectName,
+    latestVersion: latest,
+    versionsAvailable: all.map((x) => x.version),
+    ...(missing.length ? { missing } : {}),
+    versions,
+    ...(diffs.length ? { diffs } : {}),
+    ...(budget === 0 ? { note: `Output was cut at ${MAX_OUTPUT_CHARS} characters; ask for fewer versions or format "diff".` } : {}),
+  };
 }
 
 function listProjectContexts() {
+  const rows = local.listAiContexts();
   return {
     mode: "local",
-    contexts: local.listAiContexts().map((r) => ({
+    count: rows.length,
+    records: rows.map((r) => ({
       key: r.projectName,
-      preview: r.context.replace(/\s+/g, " ").slice(0, 160),
+      version: r.version ?? 0,
+      tokens: r.tokens,
+      preview: r.context.slice(0, 180),
       updatedAt: r.updatedAt,
     })),
   };
@@ -381,6 +536,21 @@ export interface LocalToolDef {
 const S = (description: string) => ({ type: "string", description });
 const N = (description: string) => ({ type: "number", description });
 const P = S("Project name (graph tag). Use list_projects to find it.");
+const SAVE_PROPS: Record<string, unknown> = {
+  context: S('Markdown AI Context. With mode "merge": only the sections to add or replace, with their exact headings.'),
+  mode: {
+    type: "string",
+    enum: ["merge", "replace"],
+    description: 'merge (default): merge into the latest version. replace: the text becomes the whole new version; only when the user explicitly asks for a rewrite.',
+  },
+  removeSections: {
+    type: "array",
+    items: { type: "string" },
+    description: 'Headings (or "Parent > Child" paths) of sections whose information is obsolete and must be deleted.',
+  },
+  baseVersion: { type: "integer", description: "The version you read with get_project_context. Reported back if someone saved in between." },
+  changeSummary: S("One line describing what changed in this version."),
+};
 
 export const LOCAL_GRAPH_TOOLS: LocalToolDef[] = [
   { name: "list_projects", description: "List the knowledge graphs available locally, with node/edge counts.", inputSchema: { type: "object", properties: {} }, run: () => listProjects() },
@@ -392,8 +562,66 @@ export const LOCAL_GRAPH_TOOLS: LocalToolDef[] = [
   { name: "impact_of_change", description: "Everything that depends on a symbol (reverse dependencies). Run before editing a symbol.", inputSchema: { type: "object", properties: { project: P, symbol: S("Node id or name"), depth: N("Max hops (default 3)"), limit: N("Max results (default 200)") }, required: ["project", "symbol"] }, run: impactOfChange },
   { name: "god_nodes", description: "Most connected nodes (architectural hubs / hotspots).", inputSchema: { type: "object", properties: { project: P, limit: N("Max results (default 20)") }, required: ["project"] }, run: godNodes },
   { name: "query_graph", description: "Keyword-driven scoped subgraph for a how/where/what question.", inputSchema: { type: "object", properties: { project: P, question: S("Natural-language question"), limit: N("Max nodes (default 150)") }, required: ["project", "question"] }, run: queryGraph },
-  { name: "context-save", description: "Create or replace the AI Context record for a project name.", inputSchema: { type: "object", properties: { project: S("Project name (AI Context key)"), context: S("Markdown brief") }, required: ["project", "context"] }, run: (a) => contextSave(str(a.project), str(a.context)) },
-  { name: "save_project_context", description: "Same as context-save, with the project name passed as key.", inputSchema: { type: "object", properties: { key: S("Project name (AI Context key)"), context: S("Markdown brief") }, required: ["key", "context"] }, run: (a) => contextSave(str(a.key), str(a.context)) },
-  { name: "get_project_context", description: "Fetch the AI Context stored for a project key.", inputSchema: { type: "object", properties: { key: S("Project name (AI Context key)") }, required: ["key"] }, run: getProjectContext },
-  { name: "list_project_contexts", description: "List stored AI Context keys with a short preview.", inputSchema: { type: "object", properties: {} }, run: () => listProjectContexts() },
+  {
+    name: "context-save",
+    description:
+      'Save an Anamnesis AI Context for a project name. Call this when the user says "Create Anamnesis Context for the project : <project path> and store it against the project name = <project name>", or otherwise asks to create, store or update AI Context. Pass project as the project name and context as the brief gathered from the project or conversation (architecture, modules, conventions), not the instruction sentence alone. ' +
+      AI_CONTEXT_SAVE_GUIDE,
+    inputSchema: { type: "object", properties: { project: S("Project name stored on the AI Context record."), ...SAVE_PROPS }, required: ["project", "context"] },
+    run: (a) => contextSave(str(a.project), a),
+  },
+  {
+    name: "save_project_context",
+    description: "Save AI Context for a project key (same record as context-save; the key is the project name). " + AI_CONTEXT_SAVE_GUIDE,
+    inputSchema: { type: "object", properties: { key: S("Project name / key to store the context against."), ...SAVE_PROPS }, required: ["key", "context"] },
+    run: (a) => contextSave(str(a.key), a),
+  },
+  {
+    name: "get_project_context",
+    description:
+      "Fetch the AI Context for a project key and use it as the working brief. Returns the LATEST version by default. To read an older version, pass version: a number (e.g. 7) or a negative offset (-1 = the version before the latest). Use list_project_context_versions to see which versions exist, and get_project_context_versions to read or compare several at once.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: S("Project name / key whose AI Context should be loaded."),
+        version: { type: "integer", description: "Omit for the latest. A version number, or -1, -2 ... counted back from the latest." },
+      },
+      required: ["key"],
+    },
+    run: getProjectContext,
+  },
+  {
+    name: "list_project_context_versions",
+    description:
+      "List the stored versions of a project's AI Context (number, date, who, source, mode, tokens, change summary; no text). Use it when the prompt refers to an older version or asks what changed.",
+    inputSchema: { type: "object", properties: { key: S("Project name / key.") }, required: ["key"] },
+    run: listProjectContextVersions,
+  },
+  {
+    name: "get_project_context_versions",
+    description:
+      'Read several versions of a project\'s AI Context at once, to compare them and act on the differences. format "full" returns each version\'s text, "diff" returns unified diffs between consecutive requested versions (fewer tokens), "both" returns both. Versions are numbers or negative offsets from the latest (-1 = previous).',
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: S("Project name / key."),
+        versions: {
+          type: "array",
+          items: { type: "integer" },
+          minItems: 1,
+          maxItems: MAX_VERSIONS_PER_READ,
+          description: "Versions to read (1 to 5), e.g. [3, 7] or [-1, 0] for previous vs latest.",
+        },
+        format: { type: "string", enum: ["full", "diff", "both"], description: 'Default "full".' },
+      },
+      required: ["key", "versions"],
+    },
+    run: getProjectContextVersions,
+  },
+  {
+    name: "list_project_contexts",
+    description: "List stored AI Context records (project key, latest version, token estimate and a short preview). Does not return the full context text.",
+    inputSchema: { type: "object", properties: {} },
+    run: () => listProjectContexts(),
+  },
 ];

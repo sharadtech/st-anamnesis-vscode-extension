@@ -249,3 +249,57 @@ test("gateway: credentials endpoint decrypts local sets offline; bad token rejec
   const res = await fetch(info.graphUrl, { method: "POST", headers: { Authorization: "Bearer nope" }, body: "{}" });
   assert.equal(res.status, 401);
 });
+
+// ------------------------------------------------------------ AI Context versions (cloud)
+
+test("ai context versions (cloud): list, read, restore, 409 on a stale edit, tokens filled in", async () => {
+  await goOnline();
+  cloud.aiContextVersioning = true;
+  const saved = await api.saveAiContext({ projectName: "CloudVer", context: "first" });
+  await api.saveAiContext({ projectName: "CloudVer", context: "second" });
+  assert.equal(cloud.aiContextBodies.at(-1).source, "ide");
+  const list = await api.fetchAiContextVersions(saved._id);
+  assert.deepEqual(list.versions.map((v) => v.version), [2, 1]);
+  assert.equal((await api.fetchAiContextVersion(saved._id, -1)).context, "first");
+  await assert.rejects(
+    () => api.updateAiContext(saved._id, { projectName: "CloudVer", context: "x", baseVersion: 1 }),
+    (err: unknown) => api.aiContextConflictOf(err)?.latestVersion === 2
+  );
+  const restored = await api.restoreAiContextVersion(saved._id, 1);
+  assert.equal(restored.context, "first");
+  assert.equal(api.aiContextVersioningSupported(saved._id), true);
+  // The list asks for summaries (no text); rows without a token count get one.
+  const rows = await api.fetchAiContexts();
+  const row = rows.find((r) => r.projectName === "CloudVer")!;
+  assert.equal(row.context, undefined);
+  assert.equal(typeof row.tokens, "number");
+});
+
+test("ai context versions (cloud): an older server without versions is detected", async () => {
+  await goOnline();
+  cloud.aiContextVersioning = false;
+  api.resetAiContextVersioningSupport();
+  const saved = await api.saveAiContext({ projectName: "OldServer", context: "hello world" });
+  await assert.rejects(() => api.fetchAiContextVersions(saved._id), /does not keep AI Context versions/);
+  assert.equal(api.aiContextVersioningSupported(saved._id), false);
+  const row = (await api.fetchAiContexts()).find((r) => r.projectName === "OldServer")!;
+  assert.ok((row.tokens ?? 0) > 0, "tokens estimated locally from the full text");
+  cloud.aiContextVersioning = true;
+  api.resetAiContextVersioningSupport();
+});
+
+test("sync: local AI Context history is uploaded as cloud versions, oldest first", async () => {
+  await goOffline();
+  await api.saveAiContext({ projectName: "History", context: "h1" });
+  await api.saveAiContext({ projectName: "History", context: "h2", changeSummary: "second" });
+  await goOnline();
+  cloud.aiContextVersioning = true;
+  const res = await syncLocalToCloud(ui());
+  assert.ok(res && !res.aborted);
+  const row = cloud.aiContexts.find((r) => r.projectName === "History");
+  assert.equal(row.context, "h2");
+  const versions = cloud.aiContextVersions.filter((v) => v.contextId === row._id).sort((a, b) => a.version - b.version);
+  assert.deepEqual(versions.map((v) => [v.context, v.source]), [["h1", "sync"], ["h2", "sync"]]);
+  assert.equal(versions[1].changeSummary, "second");
+  assert.equal(local.findAiContextByProject("History"), undefined);
+});

@@ -141,11 +141,24 @@ export async function syncLocalToCloud(ui: SyncUi): Promise<SyncResult | undefin
           }
         }
         await attempt(`AI Context "${row.projectName}"`, async () => {
-          const body = { projectName: row.projectName, context: row.context };
-          if (existing && choice === "overwrite") {
-            await cloud.updateAiContext(existing._id, body);
-          } else {
-            await cloud.saveAiContext(choice === "rename" ? { ...body, projectName: renamed(row.projectName) } : body);
+          // Upload the local history oldest first, so the cloud gets the same versions on top of its own.
+          const target =
+            choice === "rename" ? renamed(row.projectName) : existing ? existing.projectName : row.projectName;
+          const versions = local.aiContextVersionsForSync(row._id);
+          const uploads = versions.length
+            ? versions.map((v) => ({
+                context: v.context,
+                changeSummary: v.changeSummary || `Uploaded from this machine (local v${v.version})`,
+              }))
+            : [{ context: row.context, changeSummary: "Uploaded from this machine" }];
+          for (const u of uploads) {
+            await cloud.saveAiContext({
+              projectName: target,
+              context: u.context,
+              mode: "replace",
+              source: "sync",
+              changeSummary: u.changeSummary,
+            });
           }
           local.deleteAiContext(row._id);
         });

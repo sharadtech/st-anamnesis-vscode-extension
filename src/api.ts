@@ -16,8 +16,13 @@ import * as local from "./localStore";
 import { isLocalId } from "./localStore";
 import { isLocalMode, markOffline, modeReady } from "./mode";
 import { reencryptFor } from "./credentialsCrypto";
+import { countAiContextTokens } from "./contextTokens";
 import type {
   AiContextRow,
+  AiContextSaveBody,
+  AiContextSaveResult,
+  AiContextVersionList,
+  AiContextVersionRow,
   CipherBlob,
   CredentialSetDetail,
   CredentialSetRow,
@@ -29,7 +34,15 @@ import type {
 } from "./cloudApi";
 
 export type {
+  AiContextConflict,
+  AiContextMergeReport,
   AiContextRow,
+  AiContextSaveBody,
+  AiContextSaveMode,
+  AiContextSaveResult,
+  AiContextVersionList,
+  AiContextVersionMeta,
+  AiContextVersionRow,
   AuthUser,
   CipherBlob,
   CredentialSetDetail,
@@ -42,7 +55,16 @@ export type {
   PromptRow,
   SerializedGraphPayload,
 } from "./cloudApi";
-export { config, fetchAuthUser, isNetworkError, projectTagsOf, testConnection } from "./cloudApi";
+export {
+  aiContextConflictOf,
+  ApiError,
+  config,
+  fetchAuthUser,
+  isApiStatus,
+  isNetworkError,
+  projectTagsOf,
+  testConnection,
+} from "./cloudApi";
 export { isLocalId } from "./localStore";
 
 /**
@@ -271,10 +293,38 @@ export async function deleteCredentialSet(credentialId: string): Promise<{ delet
 
 // ---------------------------------------------------------------- AI Context
 
+/**
+ * Cloud servers before AI Context versioning answer 404 on /versions. Remembered per session so the UI
+ * hides version features; reset by resetAiContextVersioningSupport() (settings change).
+ */
+let cloudVersioning: boolean | undefined;
+
+export function resetAiContextVersioningSupport(): void {
+  cloudVersioning = undefined;
+}
+
+/** False only when the cloud is known to lack versioning (local records always have it). */
+export function aiContextVersioningSupported(id?: string): boolean {
+  if (id && isLocalId(id)) return true;
+  if (isLocalMode()) return true;
+  return cloudVersioning !== false;
+}
+
+/** Rows from an older cloud carry no token count: estimate it here. */
+const withTokens = (rows: AiContextRow[]): AiContextRow[] =>
+  rows.map((r) =>
+    typeof r.tokens === "number"
+      ? r
+      : { ...r, tokens: countAiContextTokens(String(r.context ?? "")), size: String(r.context ?? "").length }
+  );
+
+/** List with `version` and `tokens`; the text is left out of cloud rows when the server supports it. */
 export async function fetchAiContexts(): Promise<AiContextRow[]> {
-  return merged(
-    () => cloud.fetchAiContexts(),
-    () => local.listAiContexts()
+  return withTokens(
+    await merged(
+      () => cloud.fetchAiContexts(true),
+      () => local.listAiContexts()
+    )
   );
 }
 
@@ -282,24 +332,111 @@ export async function fetchAiContext(id: string): Promise<AiContextRow> {
   if (isLocalId(id)) {
     return local.getAiContext(id);
   }
-  return cloud.fetchAiContext(id);
+  const [row] = withTokens([await cloud.fetchAiContext(id)]);
+  return row;
 }
 
-export async function saveAiContext(body: { projectName: string; context: string }): Promise<AiContextRow> {
+/** Turns a local save result into the cloud's shape; a conflict throws the same 409 ApiError as the cloud. */
+function localResult(r: local.LocalAiContextSaveResult): AiContextSaveResult {
+  switch (r.status) {
+    case "not-found":
+      throw new cloud.ApiError("Local AI Context not found.", 404);
+    case "too-large":
+      throw new cloud.ApiError("AI Context is larger than 500,000 characters.", 400);
+    case "conflict":
+      throw new cloud.ApiError(
+        `AI Context '${r.row.projectName}' was changed meanwhile: you edited v${r.baseVersion}, the latest is v${r.latestVersion}.`,
+        409,
+        { latestVersion: r.latestVersion, baseVersion: r.baseVersion, id: r.row._id }
+      );
+    default:
+      return {
+        ...r.row,
+        saveStatus: r.status,
+        previousVersion: r.previousVersion,
+        mergeReport: r.mergeReport,
+        concurrentChange: r.concurrentChange,
+        mergedOnto: r.mergedOnto,
+      };
+  }
+}
+
+/**
+ * Save by project name: creates the record or adds a version. `mode` defaults to replace (the sent text is
+ * the new version); merge merges it into the latest version by Markdown heading.
+ */
+export async function saveAiContext(body: AiContextSaveBody): Promise<AiContextSaveResult> {
   return route(
-    () => cloud.saveAiContext(body),
-    () => local.saveAiContext(body)
+    () => cloud.saveAiContext({ source: "ide", ...body }),
+    () => localResult(local.saveAiContextVersioned({ source: "ide", ...body }))
   );
 }
 
-export async function updateAiContext(
-  id: string,
-  body: { projectName: string; context: string }
-): Promise<AiContextRow> {
+/** A manual edit of a record: a new version. 409 (ApiError) when `baseVersion` is older than the latest. */
+export async function updateAiContext(id: string, body: AiContextSaveBody): Promise<AiContextSaveResult> {
   if (isLocalId(id)) {
-    return local.updateAiContext(id, body);
+    return localResult(
+      local.saveAiContextVersioned({ source: "ide", mode: "edit", ...body, id, rename: body.projectName })
+    );
   }
-  return cloud.updateAiContext(id, body);
+  return cloud.updateAiContext(id, { source: "ide", ...body });
+}
+
+/** Versions of a record, newest first. Throws "not supported" for an older cloud. */
+export async function fetchAiContextVersions(id: string): Promise<AiContextVersionList> {
+  if (isLocalId(id)) {
+    const versions = local.listAiContextVersions(id);
+    const row = local.getAiContext(id);
+    return {
+      id,
+      projectName: row.projectName,
+      latestVersion: versions[0]?.version ?? 0,
+      versionsKept: local.LOCAL_KEEP_VERSIONS,
+      versions,
+    };
+  }
+  try {
+    const list = await cloud.fetchAiContextVersions(id);
+    cloudVersioning = true;
+    return list;
+  } catch (err) {
+    if (cloud.isApiStatus(err, 404) && !/AI context not found/i.test((err as Error).message)) {
+      cloudVersioning = false;
+      throw new Error("This Anamnesis server does not keep AI Context versions yet.");
+    }
+    throw err;
+  }
+}
+
+/** One version with its text (0 = latest, -1 = previous ...). */
+export async function fetchAiContextVersion(id: string, version: number): Promise<AiContextVersionRow> {
+  if (isLocalId(id)) {
+    const row = local.getAiContextVersion(id, version);
+    if (!row) throw new cloud.ApiError(`Version ${version} is not available.`, 404);
+    return row;
+  }
+  return cloud.fetchAiContextVersion(id, version);
+}
+
+/** Saves an older version's text as the new latest version. */
+export async function restoreAiContextVersion(id: string, version: number): Promise<AiContextSaveResult> {
+  if (isLocalId(id)) {
+    const row = local.getAiContextVersion(id, version);
+    if (!row) throw new cloud.ApiError(`Version ${version} is not available.`, 404);
+    const current = local.getAiContext(id);
+    const result = localResult(
+      local.saveAiContextVersioned({
+        id,
+        projectName: current.projectName,
+        context: row.context,
+        mode: "restore",
+        source: "restore",
+        changeSummary: `Restored from v${row.version}`,
+      })
+    );
+    return { ...result, restoredFrom: row.version };
+  }
+  return cloud.restoreAiContextVersion(id, version);
 }
 
 export async function deleteAiContext(id: string): Promise<{ deleted: boolean }> {

@@ -1,0 +1,252 @@
+[
+  {
+    "name": "identity: merging the stored text into itself changes nothing",
+    "base": "Source path: /x\n\n# Proj\n\nIntro.\n\n## A\n\nalpha\n\n## B\n\nbeta\n",
+    "incoming": "Source path: /x\n\n# Proj\n\nIntro.\n\n## A\n\nalpha\n\n## B\n\nbeta\n",
+    "expected": "Source path: /x\n\n# Proj\n\nIntro.\n\n## A\n\nalpha\n\n## B\n\nbeta\n",
+    "report": {
+      "replaced": [],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 3,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "replace one section, keep the other",
+    "base": "# Proj\n\n## A\n\nalpha\n\n## B\n\nbeta\n",
+    "incoming": "## B\n\nbeta v2\n",
+    "expected": "# Proj\n\n## A\n\nalpha\n\n## B\n\nbeta v2\n",
+    "report": {
+      "replaced": [
+        "Proj > B"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "new section goes after the last matched sibling",
+    "base": "# Proj\n\n## A\n\nalpha\n\n## C\n\ngamma\n",
+    "incoming": "# Proj\n\n## A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n",
+    "expected": "# Proj\n\n## A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n",
+    "report": {
+      "replaced": [],
+      "added": [
+        "Proj > B"
+      ],
+      "removed": [],
+      "keptUnchangedCount": 3,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "removeSections deletes a section with its subsections",
+    "base": "# Proj\n\n## A\n\nalpha\n\n### A1\n\na1\n\n## B\n\nbeta\n",
+    "incoming": "## B\n\nbeta\n",
+    "removeSections": [
+      "A"
+    ],
+    "expected": "# Proj\n\n## B\n\nbeta\n",
+    "report": {
+      "replaced": [],
+      "added": [],
+      "removed": [
+        "Proj > A"
+      ],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "remove + send replaces a whole subtree",
+    "base": "# Proj\n\n## A\n\nalpha\n\n### Old child\n\nold\n\n## B\n\nbeta\n",
+    "incoming": "## A\n\nalpha 2\n\n### New child\n\nnew\n",
+    "removeSections": [
+      "A"
+    ],
+    "expected": "# Proj\n\n## A\n\nalpha 2\n\n### New child\n\nnew\n\n## B\n\nbeta\n",
+    "report": {
+      "replaced": [
+        "Proj > A"
+      ],
+      "added": [
+        "Proj > A > New child"
+      ],
+      "removed": [
+        "Proj > A"
+      ],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "fragment naming a nested section replaces it in place",
+    "base": "# Proj\n\n## Local mode\n\nlocal\n\n### Sync\n\nold sync\n\n## Release\n\nrel\n",
+    "incoming": "### Sync\n\nnew sync\n",
+    "expected": "# Proj\n\n## Local mode\n\nlocal\n\n### Sync\n\nnew sync\n\n## Release\n\nrel\n",
+    "report": {
+      "replaced": [
+        "Proj > Local mode > Sync"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 3,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "text without headings is appended as a dated section",
+    "base": "# Proj\n\n## A\n\nalpha\n",
+    "incoming": "Remember to bump the version.",
+    "expected": "# Proj\n\n## A\n\nalpha\n\n## Update 2026-12-11\n\nRemember to bump the version.\n",
+    "report": {
+      "replaced": [],
+      "added": [
+        "Update 2026-12-11"
+      ],
+      "removed": [],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 1
+    }
+  },
+  {
+    "name": "renamed document title is merged as the same document",
+    "base": "# Proj (old title)\n\n## A\n\nalpha\n",
+    "incoming": "# Proj (new title)\n\n## A\n\nalpha 2\n",
+    "expected": "# Proj (new title)\n\n## A\n\nalpha 2\n",
+    "report": {
+      "replaced": [
+        "Proj (new title) > A"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 0,
+      "preambleReplaced": false,
+      "warnings": 1
+    }
+  },
+  {
+    "name": "headings inside code fences are not sections",
+    "base": "# Proj\n\n## Script\n\n```bash\n# not a heading\necho hi\n```\n\n## B\n\nbeta\n",
+    "incoming": "## Script\n\n```bash\n# still not a heading\necho bye\n```\n",
+    "expected": "# Proj\n\n## Script\n\n```bash\n# still not a heading\necho bye\n```\n\n## B\n\nbeta\n",
+    "report": {
+      "replaced": [
+        "Proj > Script"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "preamble is replaced when supplied",
+    "base": "Source path: /x\nLast updated: 2026-12-01\n\n# Proj\n\n## A\n\nalpha\n",
+    "incoming": "Source path: /x\nLast updated: 2026-12-11\n\n## A\n\nalpha\n",
+    "expected": "Source path: /x\nLast updated: 2026-12-11\n\n# Proj\n\n## A\n\nalpha\n",
+    "report": {
+      "replaced": [],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": true,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "ambiguous removeSections path warns and removes nothing",
+    "base": "# Proj\n\n## A\n\n### Notes\n\nn1\n\n## B\n\n### Notes\n\nn2\n",
+    "incoming": "",
+    "removeSections": [
+      "Notes"
+    ],
+    "expected": "# Proj\n\n## A\n\n### Notes\n\nn1\n\n## B\n\n### Notes\n\nn2\n",
+    "report": {
+      "replaced": [],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 5,
+      "preambleReplaced": false,
+      "warnings": 1
+    }
+  },
+  {
+    "name": "path in removeSections disambiguates",
+    "base": "# Proj\n\n## A\n\n### Notes\n\nn1\n\n## B\n\n### Notes\n\nn2\n",
+    "incoming": "",
+    "removeSections": [
+      "B > Notes"
+    ],
+    "expected": "# Proj\n\n## A\n\n### Notes\n\nn1\n\n## B\n",
+    "report": {
+      "replaced": [],
+      "added": [],
+      "removed": [
+        "Proj > B > Notes"
+      ],
+      "keptUnchangedCount": 4,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "new top-level fragment section goes inside a single-title document",
+    "base": "# Proj\n\n## A\n\nalpha\n",
+    "incoming": "## Z\n\nzeta",
+    "expected": "# Proj\n\n## A\n\nalpha\n\n## Z\n\nzeta\n",
+    "report": {
+      "replaced": [],
+      "added": [
+        "Proj > Z"
+      ],
+      "removed": [],
+      "keptUnchangedCount": 2,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  },
+  {
+    "name": "incoming wrapped in a title the base does not have",
+    "base": "## A\n\nalpha\n\n## B\n\nbeta\n",
+    "incoming": "# Brand new title\n\n## B\n\nbeta 2\n",
+    "expected": "## A\n\nalpha\n\n## B\n\nbeta 2\n",
+    "report": {
+      "replaced": [
+        "B"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 1,
+      "preambleReplaced": false,
+      "warnings": 1
+    }
+  },
+  {
+    "name": "heading match ignores case, emphasis and trailing colon",
+    "base": "# Proj\n\n## **Tech Stack**:\n\nold\n",
+    "incoming": "## tech stack\n\nnew\n",
+    "expected": "# Proj\n\n## tech stack\n\nnew\n",
+    "report": {
+      "replaced": [
+        "Proj > **Tech Stack**:"
+      ],
+      "added": [],
+      "removed": [],
+      "keptUnchangedCount": 1,
+      "preambleReplaced": false,
+      "warnings": 0
+    }
+  }
+]

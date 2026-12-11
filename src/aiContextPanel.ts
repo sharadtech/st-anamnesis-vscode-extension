@@ -1,5 +1,14 @@
 import * as vscode from "vscode";
-import { fetchAiContext, saveAiContext, updateAiContext } from "./api";
+import {
+  aiContextConflictOf,
+  aiContextVersioningSupported,
+  fetchAiContext,
+  fetchAiContextVersion,
+  saveAiContext,
+  updateAiContext,
+} from "./api";
+import { tokenLabel } from "./contextTokens";
+import { diffWithDraft, relativeTime } from "./aiContextVersions";
 
 export type AiContextPanelMode = "view" | "edit";
 
@@ -18,6 +27,11 @@ export class AiContextPanel {
   private _recordId: string | undefined;
   private _mode: AiContextPanelMode = "edit";
   private _onSaved: (() => void) | undefined;
+  /** View mode: show this version instead of the latest. */
+  private _version: number | undefined;
+  /** Edit mode: version the editor text is based on (sent as baseVersion). */
+  private _baseVersion: number | undefined;
+  private _projectName = "";
 
   private constructor(panel: vscode.WebviewPanel, recordId: string | undefined, mode: AiContextPanelMode) {
     this._panel = panel;
@@ -35,7 +49,8 @@ export class AiContextPanel {
     extensionUri: vscode.Uri,
     recordId: string | undefined,
     mode: AiContextPanelMode,
-    onSaved?: () => void
+    onSaved?: () => void,
+    version?: number
   ): Promise<void> {
     const column = vscode.window.activeTextEditor
       ? vscode.ViewColumn.Two
@@ -44,6 +59,7 @@ export class AiContextPanel {
       AiContextPanel.current._recordId = recordId;
       AiContextPanel.current._mode = mode;
       AiContextPanel.current._onSaved = onSaved;
+      AiContextPanel.current._version = version;
       AiContextPanel.current._panel.reveal(column);
       AiContextPanel.current._render(extensionUri);
       await AiContextPanel.current._load();
@@ -57,6 +73,7 @@ export class AiContextPanel {
     );
     AiContextPanel.current = new AiContextPanel(panel, recordId, mode);
     AiContextPanel.current._onSaved = onSaved;
+    AiContextPanel.current._version = version;
     AiContextPanel.current._render(extensionUri);
     await AiContextPanel.current._load();
   }
@@ -64,6 +81,7 @@ export class AiContextPanel {
   private async _load(): Promise<void> {
     if (this._mode === "edit" && !this._recordId) {
       this._panel.title = "New AI Context";
+      this._baseVersion = undefined;
       this._panel.webview.postMessage({ type: "record", projectName: "", context: "" });
       return;
     }
@@ -73,21 +91,46 @@ export class AiContextPanel {
     try {
       const row = await fetchAiContext(this._recordId);
       const projectName = row.projectName || "";
-      const context = row.context || "";
+      this._projectName = projectName;
+      const latest = Number(row.version) || 0;
+      const versioned = aiContextVersioningSupported(this._recordId) && latest > 0;
       if (this._mode === "view") {
-        this._panel.title = projectName || "AI Context";
+        let context = row.context || "";
+        let shown = latest;
+        let tokens = row.tokens;
+        let info = row.updatedAt ? `updated ${relativeTime(row.updatedAt)}` : "";
+        if (this._version !== undefined && this._version !== latest && versioned) {
+          const v = await fetchAiContextVersion(this._recordId, this._version);
+          context = v.context;
+          shown = v.version;
+          tokens = v.tokens;
+          info = [v.createdAt ? `saved ${relativeTime(v.createdAt)}` : "", v.changeSummary].filter(Boolean).join(" · ");
+        }
+        this._panel.title = shown && shown !== latest ? `${projectName} v${shown}` : projectName || "AI Context";
         const rendered = renderMarkdown(context);
         this._panel.webview.postMessage({
           type: "view",
           projectName,
+          meta: [shown ? `v${shown}${shown === latest ? " (latest)" : ` · latest is v${latest}`}` : "", tokenLabel(tokens), info]
+            .filter(Boolean)
+            .join(" · "),
+          versioned,
+          isLatest: shown === latest,
+          version: shown,
           html: rendered.html,
           mermaid: rendered.hasMermaid && mermaidExtensionInstalled(),
           mermaidSkipped: rendered.hasMermaid && !mermaidExtensionInstalled(),
         });
         return;
       }
-      this._panel.title = "Edit AI Context";
-      this._panel.webview.postMessage({ type: "record", projectName, context });
+      this._panel.title = `Edit ${projectName || "AI Context"}`;
+      this._baseVersion = versioned ? latest : undefined;
+      this._panel.webview.postMessage({
+        type: "record",
+        projectName,
+        context: row.context || "",
+        meta: versioned ? `Editing v${latest}. Saving creates v${latest + 1}; older versions stay in the history.` : "",
+      });
     } catch (err) {
       this._panel.webview.postMessage({
         type: "status",
@@ -103,9 +146,26 @@ export class AiContextPanel {
       this._panel.dispose();
       return;
     }
+    if (msg.type === "command" && this._recordId) {
+      const target = { recordId: this._recordId, projectName: this._projectName, version: Number(msg.version) || undefined };
+      switch (msg.command) {
+        case "edit":
+          await vscode.commands.executeCommand("anamnesis.editAiContext", this._recordId);
+          return;
+        case "history":
+        case "compare":
+          await vscode.commands.executeCommand("anamnesis.compareAiContextFromPanel", target, msg.command);
+          return;
+        case "restore":
+          await vscode.commands.executeCommand("anamnesis.compareAiContextFromPanel", target, "restore");
+          return;
+      }
+      return;
+    }
     if (msg.type !== "save") return;
     const projectName = String(msg.projectName ?? "").trim();
     const context = String(msg.context ?? "");
+    const changeSummary = String(msg.changeSummary ?? "").trim();
     if (!projectName) {
       this._panel.webview.postMessage({
         type: "status",
@@ -115,19 +175,69 @@ export class AiContextPanel {
       return;
     }
     this._panel.webview.postMessage({ type: "status", running: true });
+    await this._save(projectName, context, changeSummary, false);
+  }
+
+  /** Saves a new version; on a stale base asks Compare / Save anyway / Cancel. */
+  private async _save(projectName: string, context: string, changeSummary: string, force: boolean): Promise<void> {
     try {
+      let version: number | undefined;
       if (this._recordId) {
-        await updateAiContext(this._recordId, { projectName, context });
+        const saved = await updateAiContext(this._recordId, {
+          projectName,
+          context,
+          baseVersion: this._baseVersion,
+          changeSummary,
+          force,
+        });
+        version = saved.version;
+        if (saved.saveStatus === "unchanged") {
+          vscode.window.showInformationMessage(`Anamnesis: no changes to save for "${projectName}".`);
+          this._onSaved?.();
+          this._panel.dispose();
+          return;
+        }
       } else {
-        const saved = await saveAiContext({ projectName, context });
+        const saved = await saveAiContext({ projectName, context, changeSummary, mode: "replace" });
         this._recordId = String(saved._id || "");
+        version = saved.version;
       }
       this._onSaved?.();
       vscode.window.showInformationMessage(
-        `Anamnesis: saved AI Context for "${projectName}".`
+        `Anamnesis: saved AI Context for "${projectName}"${version ? ` as v${version}` : ""}.`
       );
       this._panel.dispose();
     } catch (err) {
+      const conflict = aiContextConflictOf(err);
+      if (conflict && this._recordId) {
+        this._panel.webview.postMessage({ type: "status", ok: false, detail: "" });
+        const pick = await vscode.window.showWarningMessage(
+          `"${projectName}" was changed meanwhile: you edited v${conflict.baseVersion}, the latest is v${conflict.latestVersion}.`,
+          {
+            modal: true,
+            detail:
+              "Compare shows the latest version next to your text. Save as new version keeps your text as the newest version; the other change stays in the history.",
+          },
+          "Compare",
+          "Save as new version"
+        );
+        if (pick === "Compare") {
+          await diffWithDraft(this._recordId, projectName, conflict.latestVersion, context);
+          this._panel.webview.postMessage({
+            type: "status",
+            ok: false,
+            detail: `Not saved yet: v${conflict.latestVersion} is newer than the text you edited. Save again to keep your text as a new version.`,
+          });
+          this._baseVersion = conflict.latestVersion;
+          return;
+        }
+        if (pick === "Save as new version") {
+          await this._save(projectName, context, changeSummary, true);
+          return;
+        }
+        this._panel.webview.postMessage({ type: "status", ok: false, detail: "Not saved." });
+        return;
+      }
       this._panel.webview.postMessage({
         type: "status",
         ok: false,
@@ -183,6 +293,10 @@ export class AiContextPanel {
     .status { margin-top: 12px; min-height: 1.2em; }
     .status.err { color: var(--vscode-errorForeground); }
     .mermaid { margin: 12px 0; }
+    .metaRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -6px 0 16px; }
+    .metaRow .sub { margin: 0 auto 0 0; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    button[hidden] { display: none; }
   </style>
   ${mermaidScript}
 </head>
@@ -209,6 +323,15 @@ export class AiContextPanel {
 
 function viewBody(): string {
   return `<h1 id="title"></h1>
+    <div class="metaRow">
+      <span id="meta" class="sub"></span>
+      <span class="actions">
+        <button id="editBtn" class="secondary" hidden>Edit</button>
+        <button id="historyBtn" class="secondary" hidden title="Pick two versions to compare side by side">Compare versions…</button>
+        <button id="compareBtn" class="secondary" hidden title="Rendered side by side with the previous version">Compare rendered</button>
+        <button id="restoreBtn" hidden title="Save this version's text as the new latest version">Restore this version</button>
+      </span>
+    </div>
     <div id="md" class="md"></div>
     <div id="note" class="note"></div>`;
 }
@@ -220,6 +343,9 @@ function editBody(): string {
     <input id="projectName" type="text" placeholder="st-ck-client" />
     <label for="aiContext">AI Context</label>
     <textarea id="aiContext" placeholder="Architecture notes, conventions, and constraints the agent should follow for this project."></textarea>
+    <label for="changeSummary">Change summary <span class="sub">(optional, shown in the version history)</span></label>
+    <input id="changeSummary" type="text" placeholder="What changed in this version" />
+    <div id="editMeta" class="note"></div>
     <div class="row">
       <button id="saveBtn">Save</button>
       <button id="cancelBtn" class="secondary">Cancel</button>
@@ -236,13 +362,27 @@ function viewScript(mermaid: boolean): string {
           }`
     : "";
   return `(function () {
+      const vscode = acquireVsCodeApi();
       const title = document.getElementById("title");
       const md = document.getElementById("md");
       const note = document.getElementById("note");
+      const meta = document.getElementById("meta");
+      let version = 0;
+      const cmd = (command) => vscode.postMessage({ type: "command", command: command, version: version });
+      document.getElementById("editBtn").addEventListener("click", () => cmd("edit"));
+      document.getElementById("historyBtn").addEventListener("click", () => cmd("history"));
+      document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
+      document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
       window.addEventListener("message", function (event) {
         const msg = event.data;
         if (!msg || msg.type !== "view") return;
+        version = msg.version || 0;
         title.textContent = msg.projectName || "";
+        meta.textContent = msg.meta || "";
+        document.getElementById("editBtn").hidden = !msg.isLatest;
+        document.getElementById("historyBtn").hidden = !msg.versioned;
+        document.getElementById("compareBtn").hidden = !msg.versioned || (msg.isLatest && version <= 1);
+        document.getElementById("restoreBtn").hidden = !msg.versioned || msg.isLatest;
         md.innerHTML = msg.html || "";
         note.textContent = msg.mermaidSkipped
           ? "Mermaid diagrams are shown as code. Install a Mermaid markdown extension to render them."
@@ -260,6 +400,8 @@ function editScript(): string {
       const saveBtn = document.getElementById("saveBtn");
       const cancelBtn = document.getElementById("cancelBtn");
       const status = document.getElementById("status");
+      const changeSummary = document.getElementById("changeSummary");
+      const editMeta = document.getElementById("editMeta");
       function setRunning(on) {
         saveBtn.disabled = on;
         cancelBtn.disabled = on;
@@ -272,6 +414,7 @@ function editScript(): string {
           type: "save",
           projectName: projectName.value,
           context: aiContext.value,
+          changeSummary: changeSummary.value,
         });
       });
       cancelBtn.addEventListener("click", function () {
@@ -283,23 +426,24 @@ function editScript(): string {
         if (msg.type === "record") {
           projectName.value = msg.projectName || "";
           aiContext.value = msg.context || "";
+          editMeta.textContent = msg.meta || "";
           setRunning(false);
           status.textContent = "";
         } else if (msg.type === "status") {
           if (msg.running) return;
           setRunning(false);
-          status.className = "status err";
-          status.textContent = msg.detail || "Could not save.";
+          status.className = msg.detail ? "status err" : "status";
+          status.textContent = msg.detail === undefined ? "Could not save." : msg.detail;
         }
       });
     })();`;
 }
 
-function mermaidExtensionInstalled(): boolean {
+export function mermaidExtensionInstalled(): boolean {
   return MERMAID_EXTENSION_IDS.some((id) => !!vscode.extensions.getExtension(id));
 }
 
-function renderMarkdown(source: string): { html: string; hasMermaid: boolean } {
+export function renderMarkdown(source: string): { html: string; hasMermaid: boolean } {
   const mermaidBlocks: string[] = [];
   const codeBlocks: string[] = [];
   let text = source.replace(/\r\n/g, "\n");
@@ -467,7 +611,7 @@ function inlineMarkdown(escaped: string): string {
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -475,7 +619,7 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function getNonce(): string {
+export function getNonce(): string {
   let text = "";
   const possible = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   for (let i = 0; i < 32; i++) {

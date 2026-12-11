@@ -13,6 +13,12 @@ export class FakeCloud {
   repos = new Set<string>();
   prompts = new Map<string, any[]>();
   aiContexts: any[] = [];
+  /** Saved AI Context versions (all kept; the real server prunes to 10). */
+  aiContextVersions: any[] = [];
+  /** false = behave like a server from before AI Context versioning (no /versions, POST upserts). */
+  aiContextVersioning = true;
+  /** Bodies of AI Context saves, for assertions. */
+  aiContextBodies: any[] = [];
   credentials: any[] = [];
   /** Request paths (method + path) that should answer HTTP 500 once. */
   failOnce = new Set<string>();
@@ -49,9 +55,9 @@ export class FakeCloud {
     const url = new URL(req.url || "/", "http://x");
     const p = url.pathname.replace(/^\/anamnesis-vscode-ext/, "");
     const key = `${req.method} ${p}`;
-    const send = (status: number, data: unknown) => {
+    const send = (status: number, data: unknown, errorData?: unknown) => {
       res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(status < 400 ? { data } : { message: String(data) }));
+      res.end(JSON.stringify(status < 400 ? { data } : { message: String(data), ...(errorData ? { data: errorData } : {}) }));
     };
 
     if (p === "/mcp") {
@@ -108,19 +114,66 @@ export class FakeCloud {
         return send(200, row);
       }
     }
-    // AI Context
+    // AI Context (same rules as st-ck-server, without merge: the tests only send replace / edit)
     if (parts[0] === "ai-context") {
-      if (req.method === "GET" && parts.length === 1) return send(200, this.aiContexts);
-      if (req.method === "POST") {
-        const row = { _id: randomUUID(), ...body, updatedAt: now };
-        this.aiContexts.push(row);
-        return send(200, row);
+      const v = this.aiContextVersioning;
+      const addVersion = (row: any, b: any, mode: string) => {
+        row.version = (row.version ?? 0) + 1;
+        this.aiContextVersions.push({
+          contextId: row._id, version: row.version, projectName: row.projectName, context: row.context,
+          size: row.context.length, tokens: Math.ceil(row.context.length / 4), source: b.source ?? "api", mode,
+          changeSummary: b.changeSummary ?? "", createdBy: USER.userId, createdAt: now,
+        });
+      };
+      if (req.method === "GET" && parts.length === 1) {
+        const summary = v && url.searchParams.get("summary") === "1";
+        return send(200, this.aiContexts.map(({ context, ...r }) => (summary ? r : { ...r, context })));
       }
-      if (req.method === "PUT") {
-        const row = this.aiContexts.find((r) => r._id === parts[1]);
-        if (!row) return send(404, "Not found");
-        Object.assign(row, body, { updatedAt: now });
-        return send(200, row);
+      if (req.method === "POST" && parts.length === 1) {
+        this.aiContextBodies.push(body);
+        let row = this.aiContexts.find((r) => r.projectName.toLowerCase() === String(body.projectName).toLowerCase());
+        if (row) {
+          row.context = body.context;
+          row.updatedAt = now;
+        } else {
+          row = { _id: randomUUID(), projectName: body.projectName, context: body.context, updatedAt: now };
+          this.aiContexts.push(row);
+        }
+        if (v) addVersion(row, body, body.mode ?? "replace");
+        return send(200, { ...row, saveStatus: "saved" });
+      }
+      const row = this.aiContexts.find((r) => r._id === parts[1]);
+      if (parts.length === 2 && req.method === "GET") return row ? send(200, row) : send(404, "AI context not found");
+      if (parts.length === 2 && req.method === "PUT") {
+        if (!row) return send(404, "AI context not found");
+        this.aiContextBodies.push(body);
+        if (v && body.baseVersion !== undefined && Math.max(1, body.baseVersion) < row.version && !body.force) {
+          return send(409, "changed meanwhile", { latestVersion: row.version, baseVersion: body.baseVersion });
+        }
+        Object.assign(row, { projectName: body.projectName, context: body.context, updatedAt: now });
+        if (v) addVersion(row, body, "edit");
+        return send(200, { ...row, saveStatus: "saved" });
+      }
+      if (!v) return send(404, `Cannot ${req.method} ${p}`);
+      if (!row) return send(404, "AI context not found");
+      const versions = this.aiContextVersions.filter((x) => x.contextId === row._id).sort((a, b) => b.version - a.version);
+      if (parts[2] === "versions" && parts.length === 3 && req.method === "GET") {
+        return send(200, {
+          id: row._id, projectName: row.projectName, latestVersion: row.version, versionsKept: 10,
+          versions: versions.map(({ context, contextId, ...m }) => m),
+        });
+      }
+      if (parts[2] === "versions" && parts.length >= 4) {
+        let n = Number(parts[3]);
+        if (n <= 0) n = row.version + n;
+        const hit = versions.find((x) => x.version === n);
+        if (!hit) return send(404, `Version ${parts[3]} is not available`);
+        if (parts[4] === "restore" && req.method === "POST") {
+          row.context = hit.context;
+          addVersion(row, { source: "ide", changeSummary: `Restored from v${n}` }, "restore");
+          return send(200, { ...row, saveStatus: "saved", restoredFrom: n });
+        }
+        if (req.method === "GET") return send(200, hit);
       }
     }
     // credentials

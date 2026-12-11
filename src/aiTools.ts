@@ -182,10 +182,10 @@ function writeJson(file: string, value: Record<string, unknown>): void {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", "utf-8");
 }
 
-function skillContent(serverUrl: string): string {
+export function skillContent(serverUrl: string): string {
   return `---
 name: anamnesis
-description: Use the Anamnesis knowledge graph (via the "anamnesis" MCP server) before grep or file search for architecture, dependency, and impact questions. Also use this skill when the user says "Create Anamnesis Context for the project" or "Use Anamnesis" to create, store, or fetch project AI Context against a project name. The graph captures files, classes, functions, methods and their contains/imports/calls relationships.
+description: Use the Anamnesis knowledge graph (via the "anamnesis" MCP server) before grep or file search for architecture, dependency, and impact questions. Also use this skill when the user says "Create Anamnesis Context for the project" or "Use Anamnesis" to create, store, update, fetch or compare (versions of) project AI Context against a project name. The graph captures files, classes, functions, methods and their contains/imports/calls relationships.
 ---
 
 # Anamnesis knowledge graph
@@ -227,21 +227,74 @@ own a graph with the same project name without clashing.
   BEFORE editing a symbol to understand the blast radius.
 - \`god_nodes(project)\` - most connected nodes (architectural hubs / hotspots).
 - \`query_graph(project, question)\` - keyword-driven scoped subgraph.
-- \`context-save(project, context)\` - create or replace an AI Context record for a project name. Use this after reading the project path in a "Create Anamnesis Context" request.
-- \`save_project_context(key, context)\` - same AI Context save, using the project name as \`key\`.
-- \`get_project_context(key)\` - fetch the AI Context stored for a project key.
-- \`list_project_contexts\` - list stored AI Context keys and a short preview.
+- \`context-save(project, context, mode?, removeSections?, baseVersion?, changeSummary?)\` - save AI Context for a project name as a **new version**. Default \`mode: "merge"\` merges into the latest version by Markdown heading; \`"replace"\` only when the user explicitly asks for a rewrite.
+- \`save_project_context(key, context, ...)\` - same save, using the project name as \`key\`.
+- \`get_project_context(key, version?)\` - the **latest** AI Context by default; \`version\` reads an older one (\`7\`, or \`-1\` = the version before the latest).
+- \`list_project_context_versions(key)\` - versions with date, source, mode, tokens and change summary (no text).
+- \`get_project_context_versions(key, versions, format?)\` - read 1 to 5 versions at once; \`format: "diff"\` returns unified diffs, \`"both"\` texts and diffs.
+- \`list_project_contexts\` - stored AI Context keys with latest version, token estimate and a short preview.
 
 ## AI Context
 
-Stored project briefs live in the Anamnesis **AI Context** view and on the **anamnesis** MCP server.
+Stored project briefs live in the Anamnesis **AI Context** view, on the web portal and on the
+**anamnesis** MCP server. **Every save creates a new version**; the newest 10 (or more) versions
+are kept and can be compared side by side in the IDE and on the web.
+
+### Saving: merge by default
+
+Before any AI Context save:
+
+1. Call \`get_project_context(key)\` to read the **latest** version (note its \`version\`).
+   If nothing is stored yet, the first save creates v1.
+2. Work out what changed. With the default \`mode: "merge"\`, send **only the sections you add or
+   change**, each under its exact existing heading (\`## Heading\` / \`### Sub-heading\`).
+   A section with the same heading replaces that section; new headings are added;
+   **sections you do not send stay unchanged**.
+3. Information that is obsolete or wrong must be deleted: list those sections in
+   \`removeSections\` (the heading, or \`"Parent > Child"\` when the heading is not unique).
+   Leaving a section out does not delete it. To rewrite a whole section with new subsections,
+   list it in \`removeSections\` **and** send it again.
+4. Pass \`baseVersion\` (the version you read) and a one-line \`changeSummary\`.
+5. Check the returned \`mergeReport\` (\`replaced\`, \`added\`, \`removed\`, \`keptUnchanged\`,
+   \`warnings\`). If something outdated was kept, save again with \`removeSections\`.
+
+Use \`mode: "replace"\` **only** when the user explicitly asks to write the context from scratch,
+to overwrite it, or not to merge. A replace based on an older \`baseVersion\` is refused: read the
+latest version, keep its changes, and save again.
+
+### Diagrams: add Mermaid before saving
+
+Before saving any AI Context, add **Mermaid diagrams wherever they apply**, in fenced
+\`\`\`mermaid blocks:
+
+- \`flowchart\` for architecture, components, deployment and data flow
+- \`sequenceDiagram\` for request, auth, sync and integration flows
+- \`erDiagram\` or \`classDiagram\` for data models and main types
+- \`stateDiagram-v2\` for lifecycles and status transitions
+
+Keep diagrams small and focused (one idea each). Quote labels that contain spaces, brackets,
+slashes or colons (\`A["Gateway :17840"]\`), use \`<br/>\` for line breaks, and avoid
+characters Mermaid cannot parse. Use Markdown tables for settings, ports, endpoints and
+environment variables.
+
+### Reading and comparing versions
+
+- Without a version in the prompt, \`get_project_context(key)\` returns the latest version: use it.
+- When the prompt names an older version ("v7", "the previous version", "before yesterday's
+  change"), call \`list_project_context_versions(key)\` and then
+  \`get_project_context(key, version)\`.
+- When the prompt asks to compare versions or what changed, call
+  \`get_project_context_versions(key, [a, b], "diff")\` (or \`"both"\` when you need the full
+  texts), then act on the differences (for example restore lost facts with a merge save).
+
+### Requests
 
 When the user says **Create Anamnesis Context for the project : <project path> and store it against the project name = <project name>**:
 
 1. \`<project path>\` is the codebase to read. \`<project name>\` is the AI Context key. Do not swap them.
-2. Build the context from that path. If an Anamnesis graph exists for \`<project name>\` or that path, query it first (\`graph_stats\`, \`query_graph\`). Then read the project at \`<project path>\` enough to capture architecture, main modules, and conventions.
-3. Call the MCP tool \`context-save\` with \`project\` set to \`<project name>\` and \`context\` set to that brief. Include the source path at the top of the saved text. Do not save only the instruction sentence.
-4. Confirm the project name that was stored. A later save for the same project name replaces the previous record.
+2. Build the context from that path. If an Anamnesis graph exists for \`<project name>\` or that path, query it first (\`graph_stats\`, \`query_graph\`). Then read the project at \`<project path>\` enough to capture architecture, main modules, and conventions. Add Mermaid diagrams as described above.
+3. Read the stored context first (\`get_project_context\`). Then call \`context-save\` with \`project\` set to \`<project name>\` and the brief, merging into the existing version (send changed sections, remove obsolete ones). Include the source path at the top of the saved text. Do not save only the instruction sentence.
+4. Confirm the project name and the new version number.
 
 When the user asks to create or store AI Context for this conversation, including phrases like:
 
@@ -249,13 +302,13 @@ When the user asks to create or store AI Context for this conversation, includin
 - **Use Anamnesis and store the Context Information of the project against the key = <KeyName>**
 
 1. Treat \`<project name>\` or \`<KeyName>\` as the project name. Pass it as \`project\`.
-2. Take the AI Context from this conversation: the requirements, decisions, architecture notes, and constraints discussed so far. Do not save only the instruction sentence itself.
-3. Call \`context-save\` with \`project\` set to that name and \`context\` set to the conversation brief. This creates the AI Context record (or replaces it when the same project name already exists).
-4. Confirm the project name that was saved.
+2. Take the AI Context from this conversation: the requirements, decisions, architecture notes, and constraints discussed so far. Do not save only the instruction sentence itself. Add Mermaid diagrams where they apply.
+3. Read the latest version, then call \`context-save\` (default merge) with the sections to add or update and \`removeSections\` for information this conversation made obsolete.
+4. Confirm the project name and the new version number.
 
 When the user says **Use Anamnesis and fetch the project context against the key = <KeyName>**:
 
-1. Call \`get_project_context\` with \`key\` set to \`<KeyName>\`.
+1. Call \`get_project_context\` with \`key\` set to \`<KeyName>\` (add \`version\` only if the prompt asks for an older one).
 2. Treat the returned \`context\` as the working brief for the current request. Follow it when planning and delivering the new requirement.
 3. If no context is stored for that key, say so and continue without inventing a stored brief.
 
@@ -289,8 +342,8 @@ When the extension has no Client Id / Secret Key, or Anamnesis Cloud is unreacha
 (VPN, offline), the same tools answer from \`~/.anamnesis/local\`:
 
 - Only graphs created on this machine are listed; company-shared graphs are not available.
-- AI Context saved with \`context-save\` is stored locally and uploaded automatically
-  once the cloud is reachable again.
+- AI Context saved with \`context-save\` is stored locally (with its versions) and uploaded
+  automatically once the cloud is reachable again; the local versions become cloud versions.
 - Results come from a local graph engine, so their layout may differ slightly from the
   cloud. Responses include \`"mode": "local"\` where relevant.
 

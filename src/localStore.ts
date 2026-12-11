@@ -2,8 +2,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { randomUUID } from "crypto";
+import { mergeMarkdown } from "./contextMerge";
+import { countAiContextTokens } from "./contextTokens";
 import type {
+  AiContextMergeReport,
   AiContextRow,
+  AiContextSaveBody,
+  AiContextVersionMeta,
+  AiContextVersionRow,
   CredentialSetDetail,
   CredentialSetRow,
   GraphData,
@@ -20,7 +26,8 @@ import type {
  *   ~/.anamnesis/local/
  *     graphs/<project>.json     { projectName, builtAt, graph }
  *     prompts/<project>.json    { projectName, rows: LocalPromptRow[] }
- *     ai-context.json           { rows: AiContextRow[] }
+ *     ai-context.json           { rows: AiContextRow[] }   (latest text + version)
+ *     ai-context-versions/<id>.json { rows: LocalAiContextVersion[] }  (newest 10 snapshots)
  *     credentials.json          { rows: CredentialSetDetail[] }  (cipher encrypted with the local key)
  *
  * Directories are 0700 and files 0600. Writes are atomic (temp + rename) and
@@ -51,6 +58,7 @@ export function localRoot(): string {
 const graphsDir = () => path.join(localRoot(), "graphs");
 const promptsDir = () => path.join(localRoot(), "prompts");
 const aiContextFile = () => path.join(localRoot(), "ai-context.json");
+const aiContextVersionsDir = () => path.join(localRoot(), "ai-context-versions");
 const credentialsFile = () => path.join(localRoot(), "credentials.json");
 
 const fileFor = (dir: string, name: string) => path.join(dir, `${encodeURIComponent(name)}.json`);
@@ -343,8 +351,35 @@ function writeRows<T>(file: string, rows: T[]): void {
   }
 }
 
+/** Versions kept per local AI Context (the cloud keeps at least as many). */
+export const LOCAL_KEEP_VERSIONS = 10;
+const MAX_AI_CONTEXT_LENGTH = 500_000;
+
+export interface LocalAiContextVersion extends AiContextVersionRow {
+  /** Set once the version was uploaded by sync. */
+  syncedAt?: string;
+}
+
+const versionsFile = (id: string) => path.join(aiContextVersionsDir(), `${encodeURIComponent(id)}.json`);
+const readVersions = (id: string) => readJson<RowsFile<LocalAiContextVersion>>(versionsFile(id), { rows: [] }).rows;
+const writeVersions = (id: string, rows: LocalAiContextVersion[]) => {
+  const kept = [...rows].sort((a, b) => b.version - a.version).slice(0, LOCAL_KEEP_VERSIONS);
+  writeRows(versionsFile(id), kept);
+};
+
+const withTokens = (row: AiContextRow): AiContextRow => {
+  const text = String(row.context ?? "");
+  return {
+    ...row,
+    version: Number(row.version) || 0,
+    tokens: typeof row.tokens === "number" ? row.tokens : countAiContextTokens(text),
+    size: text.length,
+    versionsKept: LOCAL_KEEP_VERSIONS,
+  };
+};
+
 export function listAiContexts(): AiContextRow[] {
-  return readAiContexts().rows;
+  return readAiContexts().rows.map(withTokens);
 }
 
 export function getAiContext(id: string): AiContextRow {
@@ -352,45 +387,221 @@ export function getAiContext(id: string): AiContextRow {
   if (!row) {
     throw new Error("Local AI Context not found.");
   }
-  return row;
+  return withTokens(row);
 }
 
 export function findAiContextByProject(projectName: string): AiContextRow | undefined {
   const wanted = projectName.trim().toLowerCase();
-  return readAiContexts().rows.find((r) => r.projectName.trim().toLowerCase() === wanted);
+  const row = readAiContexts().rows.find((r) => r.projectName.trim().toLowerCase() === wanted);
+  return row ? withTokens(row) : undefined;
 }
 
-/** Create, or replace the record with the same project name (matches the cloud). */
-export function saveAiContext(body: { projectName: string; context: string }): AiContextRow {
+/** Gives a row saved before versioning its v1 (call inside the lock; mutates `row`). */
+function ensureFirstLocalVersion(row: AiContextRow): void {
+  if (Number(row.version) >= 1) return;
+  const text = String(row.context ?? "");
+  const tokens = countAiContextTokens(text);
+  const existing = readVersions(row._id);
+  if (!existing.some((v) => v.version === 1)) {
+    writeVersions(row._id, [
+      ...existing,
+      {
+        version: 1,
+        projectName: row.projectName,
+        context: text,
+        size: text.length,
+        tokens,
+        source: "legacy",
+        mode: "legacy",
+        changeSummary: "Saved before versioning",
+        createdBy: "local",
+        createdAt: row.updatedAt || now(),
+      },
+    ]);
+  }
+  row.version = 1;
+  row.tokens = tokens;
+  row.size = text.length;
+}
+
+export interface LocalAiContextSaveInput extends AiContextSaveBody {
+  /** Save into this record (edit / restore); otherwise by project name. */
+  id?: string;
+  /** New project name for an id-based save. */
+  rename?: string;
+  /** Create the record when no record matches (default true; not for id-based saves). */
+  createIfMissing?: boolean;
+}
+
+export type LocalAiContextSaveResult =
+  | {
+      status: "created" | "saved" | "unchanged";
+      row: AiContextRow;
+      version: number;
+      previousVersion?: number;
+      mergeReport?: AiContextMergeReport;
+      concurrentChange?: boolean;
+      mergedOnto?: number;
+    }
+  | { status: "conflict"; row: AiContextRow; latestVersion: number; baseVersion: number }
+  | { status: "not-found" }
+  | { status: "too-large"; size: number };
+
+/**
+ * Versioned save, same rules as the cloud (st-ck-server AnamnesisAiContextVersionService):
+ * merge | replace | edit | restore, a new version per change, the newest LOCAL_KEEP_VERSIONS kept,
+ * edit/replace with an older baseVersion -> conflict unless force.
+ */
+export function saveAiContextVersioned(input: LocalAiContextSaveInput): LocalAiContextSaveResult {
   return withLock(() => {
     const { rows } = readAiContexts();
-    const wanted = body.projectName.trim().toLowerCase();
-    let row = rows.find((r) => r.projectName.trim().toLowerCase() === wanted);
-    if (row) {
-      row.context = body.context;
-      row.updatedAt = now();
-    } else {
-      row = { _id: newId(), projectName: body.projectName.trim(), context: body.context, updatedAt: now() };
+    const incoming = String(input.context ?? "");
+    const mode = input.mode ?? "replace";
+    let row = input.id
+      ? rows.find((r) => r._id === input.id)
+      : rows.find((r) => r.projectName.trim().toLowerCase() === input.projectName.trim().toLowerCase());
+
+    if (!row) {
+      if (input.id || input.createIfMissing === false) return { status: "not-found" };
+      if (incoming.length > MAX_AI_CONTEXT_LENGTH) return { status: "too-large", size: incoming.length };
+      const tokens = countAiContextTokens(incoming);
+      row = {
+        _id: newId(),
+        projectName: input.projectName.trim(),
+        context: incoming,
+        updatedAt: now(),
+        version: 1,
+        tokens,
+        size: incoming.length,
+      };
       rows.push(row);
+      writeRows(aiContextFile(), rows);
+      writeVersions(row._id, [
+        {
+          version: 1,
+          projectName: row.projectName,
+          context: incoming,
+          size: incoming.length,
+          tokens,
+          source: input.source ?? "ide",
+          mode,
+          changeSummary: input.changeSummary ?? "",
+          createdBy: "local",
+          createdAt: row.updatedAt,
+        },
+      ]);
+      return { status: "created", row: withTokens(row), version: 1 };
     }
+
+    ensureFirstLocalVersion(row);
+    const current = String(row.context ?? "");
+    const latest = Number(row.version);
+    let nextText = incoming;
+    let mergeReport: AiContextMergeReport | undefined;
+    if (mode === "merge") {
+      const merged = mergeMarkdown(current, incoming, input.removeSections ?? []);
+      nextText = merged.text;
+      mergeReport = merged.report;
+    }
+    if (nextText.length > MAX_AI_CONTEXT_LENGTH) return { status: "too-large", size: nextText.length };
+
+    const base = input.baseVersion === undefined ? undefined : Math.max(1, input.baseVersion);
+    if ((mode === "edit" || mode === "replace") && base !== undefined && base < latest && !input.force) {
+      writeRows(aiContextFile(), rows); // keep the v1 backfill
+      return { status: "conflict", row: withTokens(row), latestVersion: latest, baseVersion: base };
+    }
+
+    const nextName = (input.rename ?? row.projectName).trim() || row.projectName;
+    if (nextText === current) {
+      row.projectName = nextName;
+      writeRows(aiContextFile(), rows);
+      return { status: "unchanged", row: withTokens(row), version: latest, mergeReport };
+    }
+
+    const version = latest + 1;
+    const tokens = countAiContextTokens(nextText);
+    row.projectName = nextName;
+    row.context = nextText;
+    row.updatedAt = now();
+    row.version = version;
+    row.tokens = tokens;
+    row.size = nextText.length;
+    writeVersions(row._id, [
+      ...readVersions(row._id),
+      {
+        version,
+        projectName: nextName,
+        context: nextText,
+        size: nextText.length,
+        tokens,
+        source: input.source ?? "ide",
+        mode,
+        ...(input.baseVersion !== undefined ? { baseVersion: input.baseVersion } : {}),
+        changeSummary: input.changeSummary ?? "",
+        ...(mergeReport ? { mergeReport } : {}),
+        createdBy: "local",
+        createdAt: row.updatedAt,
+      },
+    ]);
     writeRows(aiContextFile(), rows);
-    return row;
+    const concurrentChange = mode === "merge" && base !== undefined && base < latest;
+    return {
+      status: "saved",
+      row: withTokens(row),
+      version,
+      previousVersion: latest,
+      mergeReport,
+      ...(concurrentChange ? { concurrentChange: true, mergedOnto: latest } : {}),
+    };
   });
+}
+
+/** Create, or replace the record with the same project name, as a new version (matches the cloud). */
+export function saveAiContext(body: { projectName: string; context: string }): AiContextRow {
+  const r = saveAiContextVersioned({ ...body, mode: "replace" });
+  if (r.status === "too-large") throw new Error("AI Context is larger than 500,000 characters.");
+  if (r.status === "not-found" || r.status === "conflict") throw new Error("Local AI Context not saved.");
+  return r.row;
 }
 
 export function updateAiContext(id: string, body: { projectName: string; context: string }): AiContextRow {
-  return withLock(() => {
-    const { rows } = readAiContexts();
-    const row = rows.find((r) => r._id === id);
-    if (!row) {
-      throw new Error("Local AI Context not found.");
-    }
-    row.projectName = body.projectName.trim();
-    row.context = body.context;
-    row.updatedAt = now();
-    writeRows(aiContextFile(), rows);
-    return row;
-  });
+  const r = saveAiContextVersioned({ ...body, id, rename: body.projectName, mode: "edit" });
+  if (r.status === "not-found") throw new Error("Local AI Context not found.");
+  if (r.status === "too-large") throw new Error("AI Context is larger than 500,000 characters.");
+  if (r.status === "conflict") throw new Error("Local AI Context not saved.");
+  return r.row;
+}
+
+/** Version metadata, newest first (gives a pre-versioning row its v1). */
+export function listAiContextVersions(id: string): AiContextVersionMeta[] {
+  const exists = readAiContexts().rows.find((r) => r._id === id);
+  if (!exists) throw new Error("Local AI Context not found.");
+  if (!(Number(exists.version) >= 1)) {
+    withLock(() => {
+      const { rows } = readAiContexts();
+      const row = rows.find((r) => r._id === id);
+      if (row) {
+        ensureFirstLocalVersion(row);
+        writeRows(aiContextFile(), rows);
+      }
+    });
+  }
+  return readVersions(id)
+    .sort((a, b) => b.version - a.version)
+    .map(({ context: _c, mergeReport: _m, syncedAt: _s, ...meta }) => meta);
+}
+
+/** One version with its text. 0 / undefined = latest, negative = counted back from the latest. */
+export function getAiContextVersion(id: string, requested?: number): LocalAiContextVersion | undefined {
+  const metas = listAiContextVersions(id);
+  const latest = metas[0]?.version ?? 0;
+  const n = requested === undefined || requested === 0 ? latest : requested < 0 ? latest + requested : requested;
+  return readVersions(id).find((v) => v.version === n);
+}
+
+/** Local versions oldest first (sync uploads them in this order). */
+export function aiContextVersionsForSync(id: string): LocalAiContextVersion[] {
+  return readVersions(id).sort((a, b) => a.version - b.version);
 }
 
 export function deleteAiContext(id: string): boolean {
@@ -398,6 +609,7 @@ export function deleteAiContext(id: string): boolean {
     const { rows } = readAiContexts();
     const next = rows.filter((r) => r._id !== id);
     writeRows(aiContextFile(), next);
+    removeFile(versionsFile(id));
     return next.length !== rows.length;
   });
 }

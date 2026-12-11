@@ -91,8 +91,9 @@ test("AI Context tools work locally", () => {
   assert.equal(tool("get_project_context", { key: "brief" }).context, "# hello");
   tool("save_project_context", { key: "Brief", context: "# v2" });
   assert.equal(tool("get_project_context", { key: "Brief" }).context, "# v2");
-  assert.ok(tool("list_project_contexts").contexts.some((c: any) => c.key === "Brief"));
-  assert.equal(tool("get_project_context", { key: "missing" }).found, false);
+  // Same output shape as the cloud tools.
+  assert.ok(tool("list_project_contexts").records.some((c: any) => c.key === "Brief"));
+  assert.match(tool("get_project_context", { key: "missing" }), /No AI Context is stored for key "missing"/);
 });
 
 test("credentials: local key encrypts and decrypts, key file is 0600", async () => {
@@ -127,4 +128,126 @@ test("router: no credentials -> everything goes to the local store", async () =>
   assert.equal((await api.fetchGraph("g2")).nodes.length, 7);
   const del = await api.deleteGraph("g2");
   assert.deepEqual(del.deleted, ["local graph g2"]);
+});
+
+// ------------------------------------------------------------ AI Context versions (local)
+
+test("ai context versions: create, merge, edit conflict, retention, restore, tokens", async () => {
+  const created = local.saveAiContextVersioned({ projectName: "Versioned", context: "# V\n\n## A\n\nalpha\n\n## B\n\nbeta\n" });
+  assert.equal(created.status, "created");
+  if (created.status !== "created") return;
+  const id = created.row._id;
+  assert.equal(created.version, 1);
+  assert.ok((created.row.tokens ?? 0) > 0);
+
+  const merged = local.saveAiContextVersioned({ projectName: "versioned", context: "## B\n\nbeta 2\n", mode: "merge", removeSections: ["A"] });
+  assert.equal(merged.status, "saved");
+  if (merged.status !== "saved") return;
+  assert.equal(merged.version, 2);
+  assert.deepEqual(merged.mergeReport?.removed, ["V > A"]);
+  assert.equal(merged.row.context, "# V\n\n## B\n\nbeta 2\n");
+
+  const same = local.saveAiContextVersioned({ projectName: "Versioned", context: "## B\n\nbeta 2\n", mode: "merge" });
+  assert.equal(same.status, "unchanged");
+
+  // A manual edit based on v1 while v2 exists: conflict through the router as a 409 ApiError.
+  await assert.rejects(
+    () => api.updateAiContext(id, { projectName: "Versioned", context: "edited", baseVersion: 1 }),
+    (err: unknown) => api.aiContextConflictOf(err)?.latestVersion === 2
+  );
+  const forced = await api.updateAiContext(id, { projectName: "Versioned", context: "edited", baseVersion: 1, force: true });
+  assert.equal(forced.version, 3);
+  assert.equal(forced.saveStatus, "saved");
+
+  for (let i = 4; i <= 13; i++) local.saveAiContextVersioned({ projectName: "Versioned", context: `save ${i}` });
+  const list = await api.fetchAiContextVersions(id);
+  assert.equal(list.latestVersion, 13);
+  assert.equal(list.versions.length, local.LOCAL_KEEP_VERSIONS);
+  assert.equal(list.versions.at(-1)?.version, 4);
+  assert.equal((list.versions[0] as any).context, undefined, "metadata only");
+
+  assert.equal((await api.fetchAiContextVersion(id, -1)).context, "save 12");
+  await assert.rejects(() => api.fetchAiContextVersion(id, 2), /not available/);
+
+  const restored = await api.restoreAiContextVersion(id, 5);
+  assert.equal(restored.version, 14);
+  assert.equal(restored.context, "save 5");
+  assert.equal(restored.restoredFrom, 5);
+  const v14 = await api.fetchAiContextVersion(id, 14);
+  assert.equal(v14.mode, "restore");
+  assert.equal(v14.changeSummary, "Restored from v5");
+
+  assert.ok(local.deleteAiContext(id));
+  assert.ok(!fs.existsSync(path.join(local.localRoot(), "ai-context-versions", `${encodeURIComponent(id)}.json`)));
+});
+
+test("ai context versions: a record saved before versioning gets v1 on first use", () => {
+  const file = path.join(local.localRoot(), "ai-context.json");
+  const { rows } = JSON.parse(fs.readFileSync(file, "utf-8"));
+  rows.push({ _id: "local-legacy", projectName: "Legacy", context: "old text", updatedAt: "2026-01-01T00:00:00.000Z" });
+  fs.writeFileSync(file, JSON.stringify({ rows }));
+  const row = local.findAiContextByProject("legacy")!;
+  assert.equal(row.version, 0);
+  assert.ok((row.tokens ?? 0) > 0, "tokens computed for old rows");
+  const versions = local.listAiContextVersions("local-legacy");
+  assert.deepEqual(versions.map((v) => [v.version, v.source, v.createdAt]), [[1, "legacy", "2026-01-01T00:00:00.000Z"]]);
+  assert.equal(local.getAiContext("local-legacy").version, 1);
+  // An editor that loaded version 0 is not stale against v1.
+  const r = local.saveAiContextVersioned({ id: "local-legacy", projectName: "Legacy", context: "new text", mode: "edit", baseVersion: 0 });
+  assert.equal(r.status, "saved");
+  local.deleteAiContext("local-legacy");
+});
+
+test("local MCP AI Context tools: merge by default, versions, diff, stale replace refused", () => {
+  const first = tool("context-save", { project: "mcp-proj", context: "# M\n\n## One\n\n1\n" });
+  assert.equal(first.version, 1);
+  const second = tool("save_project_context", { key: "mcp-proj", context: "## Two\n\n2\n", changeSummary: "add two" });
+  assert.equal(second.saveMode, "merge");
+  assert.equal(second.version, 2);
+  assert.deepEqual(second.mergeReport.added, ["M > Two"]);
+
+  const latest = tool("get_project_context", { key: "MCP-PROJ" });
+  assert.equal(latest.version, 2);
+  assert.equal(latest.isLatest, true);
+  assert.match(latest.context, /## One[\s\S]*## Two/);
+  const prev = tool("get_project_context", { key: "mcp-proj", version: -1 });
+  assert.equal(prev.version, 1);
+  assert.equal(prev.isLatest, false);
+
+  const list = tool("list_project_context_versions", { key: "mcp-proj" });
+  assert.deepEqual(list.versions.map((v: any) => [v.version, v.source, v.changeSummary]), [[2, "mcp", "add two"], [1, "mcp", ""]]);
+
+  const both = tool("get_project_context_versions", { key: "mcp-proj", versions: [1, 2, 9], format: "both" });
+  assert.equal(both.versions.length, 2);
+  assert.deepEqual(both.missing, [9]);
+  assert.match(both.diffs[0].patch, /\+## Two/);
+
+  const refused = tool("context-save", { project: "mcp-proj", context: "# fresh", mode: "replace", baseVersion: 1 });
+  assert.match(refused, /^Not saved: v2/);
+  const replaced = tool("context-save", { project: "mcp-proj", context: "# fresh\n", mode: "replace", baseVersion: 2 });
+  assert.equal(replaced.version, 3);
+  assert.equal(tool("get_project_context", { key: "mcp-proj" }).context, "# fresh\n");
+
+  const listed = tool("list_project_contexts").records.find((r: any) => r.key === "mcp-proj");
+  assert.equal(listed.version, 3);
+  assert.ok(listed.tokens > 0);
+  assert.match(tool("get_project_context", { key: "nope" }), /No AI Context is stored/);
+});
+
+test("skill text: merge by default, removeSections, versions and Mermaid guidance", async () => {
+  const { skillContent } = await import("../src/aiTools");
+  const md = skillContent("https://example.test");
+  assert.match(md, /^---\nname: anamnesis\n/);
+  for (const needle of [
+    'mode: "merge"',
+    "removeSections",
+    "get_project_context_versions(key, [a, b], \"diff\")",
+    "list_project_context_versions",
+    "```mermaid",
+    "sequenceDiagram",
+    'Use `mode: "replace"` **only** when the user explicitly asks',
+  ]) {
+    assert.ok(md.includes(needle), `skill mentions ${needle}`);
+  }
+  assert.ok(!md.includes("\\`"), "no stray escaped backticks");
 });

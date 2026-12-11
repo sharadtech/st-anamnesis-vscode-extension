@@ -55,8 +55,14 @@
     "views": {
       "anamnesis-graph": [
         {
+          "type": "webview",
+          "id": "anamnesis.account",
+          "name": "Account",
+          "initialSize": 0.6
+        },
+        {
           "id": "anamnesis.projects",
-          "name": "Projects"
+          "name": "Knowledge Graphs"
         },
         {
           "id": "anamnesis.projectPrompts",
@@ -90,7 +96,7 @@
       },
       {
         "command": "anamnesis.refresh",
-        "title": "Anamnesis: Refresh Projects",
+        "title": "Anamnesis: Refresh Knowledge Graphs",
         "icon": "$(refresh)"
       },
       {
@@ -219,6 +225,85 @@
         "command": "anamnesis.unregisterAiTools",
         "title": "Anamnesis: Remove AI Tools (MCP + Skill)",
         "icon": "$(trash)"
+      },
+      {
+        "command": "anamnesis.filterProjects",
+        "title": "Anamnesis: Filter Knowledge Graphs…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.clearFilterProjects",
+        "title": "Anamnesis: Clear Knowledge Graphs Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "anamnesis.filterPrompts",
+        "title": "Anamnesis: Filter Project Prompts…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.clearFilterPrompts",
+        "title": "Anamnesis: Clear Project Prompts Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "anamnesis.filterCredentials",
+        "title": "Anamnesis: Filter Credentials…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.clearFilterCredentials",
+        "title": "Anamnesis: Clear Credentials Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "anamnesis.filterAiContext",
+        "title": "Anamnesis: Filter AI Context…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.clearFilterAiContext",
+        "title": "Anamnesis: Clear AI Context Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "anamnesis.showAiContextHistory",
+        "title": "Anamnesis: Show AI Context History",
+        "icon": "$(history)"
+      },
+      {
+        "command": "anamnesis.compareAiContextVersions",
+        "title": "Anamnesis: Compare AI Context Versions…",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "anamnesis.compareAiContextWithPrevious",
+        "title": "Anamnesis: Compare with Previous Version",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "anamnesis.compareAiContextWithLatest",
+        "title": "Anamnesis: Compare with Latest Version",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "anamnesis.compareAiContextRendered",
+        "title": "Anamnesis: Compare Rendered Side by Side…",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "anamnesis.viewAiContextVersion",
+        "title": "Anamnesis: View AI Context Version"
+      },
+      {
+        "command": "anamnesis.restoreAiContextVersion",
+        "title": "Anamnesis: Restore as New Version",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "anamnesis.openToolsAndSkills",
+        "title": "Anamnesis: MCP Tools and Skills",
+        "icon": "$(tools)"
       }
     ],
     "menus": {
@@ -281,6 +366,56 @@
         {
           "command": "anamnesis.refreshAiContext",
           "when": "view == anamnesis.aiContext",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anamnesis.filterProjects",
+          "when": "view == anamnesis.projects",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.clearFilterProjects",
+          "when": "view == anamnesis.projects && anamnesis.filter.projects",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.filterPrompts",
+          "when": "view == anamnesis.projectPrompts",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.clearFilterPrompts",
+          "when": "view == anamnesis.projectPrompts && anamnesis.filter.prompts",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.filterCredentials",
+          "when": "view == anamnesis.aiCredentials",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.clearFilterCredentials",
+          "when": "view == anamnesis.aiCredentials && anamnesis.filter.credentials",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.filterAiContext",
+          "when": "view == anamnesis.aiContext",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.clearFilterAiContext",
+          "when": "view == anamnesis.aiContext && anamnesis.filter.aiContext",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.openToolsAndSkills",
+          "when": "view == anamnesis.account",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anamnesis.checkConnection",
+          "when": "view == anamnesis.account",
           "group": "navigation@2"
         }
       ],
@@ -354,6 +489,66 @@
           "command": "anamnesis.deleteAiContext",
           "when": "view == anamnesis.aiContext && viewItem == aiContext",
           "group": "inline@3"
+        },
+        {
+          "command": "anamnesis.compareAiContextVersions",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "2_versions@1"
+        },
+        {
+          "command": "anamnesis.compareAiContextWithPrevious",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "2_versions@2"
+        },
+        {
+          "command": "anamnesis.compareAiContextRendered",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "2_versions@3"
+        },
+        {
+          "command": "anamnesis.showAiContextHistory",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "2_versions@4"
+        },
+        {
+          "command": "anamnesis.compareAiContextWithLatest",
+          "when": "view == anamnesis.aiContext && viewItem == aiContextVersion",
+          "group": "inline@1"
+        },
+        {
+          "command": "anamnesis.restoreAiContextVersion",
+          "when": "view == anamnesis.aiContext && viewItem == aiContextVersion",
+          "group": "inline@2"
+        },
+        {
+          "command": "anamnesis.viewAiContextVersion",
+          "when": "view == anamnesis.aiContext && viewItem =~ /^aiContextVersion/",
+          "group": "1_view@1"
+        },
+        {
+          "command": "anamnesis.compareAiContextWithLatest",
+          "when": "view == anamnesis.aiContext && viewItem == aiContextVersion",
+          "group": "2_versions@1"
+        },
+        {
+          "command": "anamnesis.compareAiContextWithPrevious",
+          "when": "view == anamnesis.aiContext && viewItem =~ /^aiContextVersion/",
+          "group": "2_versions@2"
+        },
+        {
+          "command": "anamnesis.compareAiContextVersions",
+          "when": "view == anamnesis.aiContext && viewItem =~ /^aiContextVersion/",
+          "group": "2_versions@3"
+        },
+        {
+          "command": "anamnesis.compareAiContextRendered",
+          "when": "view == anamnesis.aiContext && viewItem =~ /^aiContextVersion/",
+          "group": "2_versions@4"
+        },
+        {
+          "command": "anamnesis.restoreAiContextVersion",
+          "when": "view == anamnesis.aiContext && viewItem == aiContextVersion",
+          "group": "3_restore@1"
         }
       ],
       "explorer/context": [
@@ -371,6 +566,20 @@
           "command": "anamnesis.viewPrompts",
           "when": "explorerResourceIsFolder",
           "group": "navigation@101"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "anamnesis.viewAiContextVersion",
+          "when": "false"
+        },
+        {
+          "command": "anamnesis.compareAiContextWithLatest",
+          "when": "false"
+        },
+        {
+          "command": "anamnesis.restoreAiContextVersion",
+          "when": "false"
         }
       ]
     },
@@ -415,6 +624,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "diff": "^9.0.0",
+    "gpt-tokenizer": "^4.1.2",
     "graphology": "^0.26.0",
     "graphology-communities-louvain": "^2.0.2",
     "ignore": "^7.0.6",

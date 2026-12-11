@@ -185,8 +185,10 @@ async function parseEnvelope<T>(res: Response, payloadBytes?: number): Promise<T
           "on apigateway.anamnesis.cloud to 100m (Express already allows 100 MB) and reload nginx."
       );
     }
-    throw new Error(
-      body.message || htmlToSnippet(raw) || res.statusText || `HTTP ${res.status}`
+    throw new ApiError(
+      body.message || htmlToSnippet(raw) || res.statusText || `HTTP ${res.status}`,
+      res.status,
+      body.data
     );
   }
   if (body.data !== undefined) {
@@ -194,6 +196,17 @@ async function parseEnvelope<T>(res: Response, payloadBytes?: number): Promise<T
   }
   return body as unknown as T;
 }
+
+/** An HTTP error response from the server (it was reachable). `data` is the envelope's data, if any. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly data?: unknown) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const isApiStatus = (err: unknown, status: number): err is ApiError =>
+  err instanceof ApiError && err.status === status;
 
 const FETCH_TIMEOUT_MS = 120_000;
 /** Timeout for /authenticate (connectivity probe, Test Connection). */
@@ -466,12 +479,94 @@ export async function deleteCredentialSet(
 export interface AiContextRow {
   _id: string;
   projectName: string;
+  /** Latest text. Left out by list calls with `summary`. */
   context: string;
   updatedAt?: string;
+  updatedBy?: string;
+  /** Latest version number (0 = saved before versioning; undefined = server without versions). */
+  version?: number;
+  /** Input-token estimate (o200k_base). */
+  tokens?: number;
+  /** Characters in the text. */
+  size?: number;
+  versionsKept?: number;
 }
 
-export async function fetchAiContexts(): Promise<AiContextRow[]> {
-  const rows = await fetchJson<AiContextRow[]>(`/anamnesis-vscode-ext/ai-context`);
+export type AiContextSaveMode = "merge" | "replace" | "edit" | "restore";
+export type AiContextSource = "mcp" | "ide" | "portal" | "sync" | "restore" | "legacy" | "api";
+
+export interface AiContextSaveBody {
+  projectName: string;
+  context: string;
+  mode?: AiContextSaveMode;
+  /** The version the text was based on; an older one gives 409 for edit/replace unless `force`. */
+  baseVersion?: number;
+  removeSections?: string[];
+  changeSummary?: string;
+  source?: AiContextSource;
+  force?: boolean;
+}
+
+export interface AiContextMergeReport {
+  replaced: string[];
+  added: string[];
+  removed: string[];
+  keptUnchanged: string[];
+  keptUnchangedCount: number;
+  preambleReplaced: boolean;
+  warnings: string[];
+}
+
+export interface AiContextSaveResult extends AiContextRow {
+  saveStatus?: "created" | "saved" | "unchanged";
+  previousVersion?: number;
+  mergeReport?: AiContextMergeReport;
+  concurrentChange?: boolean;
+  mergedOnto?: number;
+  restoredFrom?: number;
+}
+
+export interface AiContextVersionMeta {
+  version: number;
+  projectName: string;
+  size: number;
+  tokens: number;
+  source: string;
+  mode: string;
+  baseVersion?: number;
+  changeSummary?: string;
+  createdBy?: string;
+  createdAt?: string;
+}
+
+export interface AiContextVersionRow extends AiContextVersionMeta {
+  context: string;
+  mergeReport?: AiContextMergeReport;
+}
+
+export interface AiContextVersionList {
+  id: string;
+  projectName: string;
+  latestVersion: number;
+  versionsKept: number;
+  versions: AiContextVersionMeta[];
+}
+
+/** 409 data when an edit was based on an older version. */
+export interface AiContextConflict {
+  latestVersion: number;
+  baseVersion: number;
+  id?: string;
+}
+
+export const aiContextConflictOf = (err: unknown): AiContextConflict | undefined => {
+  if (!isApiStatus(err, 409)) return undefined;
+  const d = err.data as Partial<AiContextConflict> | undefined;
+  return d && typeof d.latestVersion === "number" ? (d as AiContextConflict) : undefined;
+};
+
+export async function fetchAiContexts(summary = false): Promise<AiContextRow[]> {
+  const rows = await fetchJson<AiContextRow[]>(`/anamnesis-vscode-ext/ai-context${summary ? "?summary=1" : ""}`);
   return Array.isArray(rows) ? rows : [];
 }
 
@@ -481,21 +576,39 @@ export async function fetchAiContext(id: string): Promise<AiContextRow> {
   );
 }
 
-export async function saveAiContext(body: {
-  projectName: string;
-  context: string;
-}): Promise<AiContextRow> {
-  return fetchWithMethod<AiContextRow>(`/anamnesis-vscode-ext/ai-context`, "POST", body);
+export async function saveAiContext(body: AiContextSaveBody): Promise<AiContextSaveResult> {
+  return fetchWithMethod<AiContextSaveResult>(`/anamnesis-vscode-ext/ai-context`, "POST", body);
 }
 
 export async function updateAiContext(
   id: string,
-  body: { projectName: string; context: string }
-): Promise<AiContextRow> {
-  return fetchWithMethod<AiContextRow>(
+  body: AiContextSaveBody
+): Promise<AiContextSaveResult> {
+  return fetchWithMethod<AiContextSaveResult>(
     `/anamnesis-vscode-ext/ai-context/${encodeURIComponent(id)}`,
     "PUT",
     body
+  );
+}
+
+export async function fetchAiContextVersions(id: string): Promise<AiContextVersionList> {
+  return fetchJson<AiContextVersionList>(
+    `/anamnesis-vscode-ext/ai-context/${encodeURIComponent(id)}/versions`
+  );
+}
+
+/** One version with its text. 0 = latest, negative = counted back from the latest. */
+export async function fetchAiContextVersion(id: string, version: number): Promise<AiContextVersionRow> {
+  return fetchJson<AiContextVersionRow>(
+    `/anamnesis-vscode-ext/ai-context/${encodeURIComponent(id)}/versions/${version}`
+  );
+}
+
+export async function restoreAiContextVersion(id: string, version: number): Promise<AiContextSaveResult> {
+  return fetchWithMethod<AiContextSaveResult>(
+    `/anamnesis-vscode-ext/ai-context/${encodeURIComponent(id)}/versions/${version}/restore`,
+    "POST",
+    { source: "ide" }
   );
 }
 

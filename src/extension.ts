@@ -6,6 +6,22 @@ import { PromptsPanel } from "./promptsPanel";
 import { CredentialsPanel } from "./credentialsPanel";
 import { CredentialsViewPanel } from "./credentialsViewPanel";
 import { AiContextPanel } from "./aiContextPanel";
+import { AccountSnapshot, AccountViewProvider } from "./accountView";
+import { ToolsPanel } from "./toolsPanel";
+import { TreeFilter } from "./treeFilter";
+import { tokenLabel, tokenTooltip } from "./contextTokens";
+import {
+  AI_CONTEXT_SCHEME,
+  AiContextComparePanel,
+  AiContextDocumentProvider,
+  confirmRestore,
+  diffVersions,
+  pickTwoVersions,
+  previousVersion,
+  latestVersionOf,
+  versionDescription,
+  versionTooltip,
+} from "./aiContextVersions";
 import {
   fetchProjects,
   deleteGraph,
@@ -13,10 +29,13 @@ import {
   deleteCredentialSet,
   setCredentialSetLocked,
   fetchAiContexts,
+  fetchAiContextVersions,
   deleteAiContext,
-  AuthUser,
+  aiContextVersioningSupported,
+  resetAiContextVersioningSupport,
   CredentialSetRow,
   AiContextRow,
+  AiContextVersionMeta,
   config,
   projectTagsOf,
   isLocalId,
@@ -51,28 +70,8 @@ import {
 } from "./credentialsMcpServer";
 
 
-// ---- TreeView data provider for the Projects view in the Activity Bar ----
-
-class UserHeaderTreeItem extends vscode.TreeItem {
-  constructor(user: AuthUser) {
-    const fullName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
-    const label = fullName || user.email || user.userId;
-    super(label, vscode.TreeItemCollapsibleState.None);
-    this.contextValue = "userHeader";
-    this.iconPath = new vscode.ThemeIcon("account");
-    this.description = [user.role, user.keyName ? `key: ${user.keyName}` : ""]
-      .filter(Boolean)
-      .join(" · ");
-    const lines = [
-      fullName ? `Name: ${fullName}` : "",
-      user.email ? `Email: ${user.email}` : "",
-      `Role: ${user.role}`,
-      user.keyName ? `API key: ${user.keyName}` : "",
-      `User Id: ${user.userId}`,
-    ].filter(Boolean);
-    this.tooltip = lines.join("\n");
-  }
-}
+// ---- Sidebar tree views (Knowledge Graphs, Project Prompts, Credentials, AI Context) ----
+// Who is signed in and cloud / local status are shown in the Account view above them (accountView.ts).
 
 class MessageTreeItem extends vscode.TreeItem {
   constructor(
@@ -88,27 +87,16 @@ class MessageTreeItem extends vscode.TreeItem {
   }
 }
 
-/** First row of every view while in local mode. */
-function localModeItem(state: ModeState): MessageTreeItem {
-  const item = new MessageTreeItem("local-mode", "Local mode", describeReason(state.reason), "device-desktop");
-  item.tooltip =
-    `${describeReason(state.reason)}.\n` +
-    `Data is stored on this machine in ${localRoot()} and uploads automatically ` +
-    `when Anamnesis Cloud is reachable.\n${state.detail}\n\nClick to check the connection now.`;
-  item.command = { command: "anamnesis.checkConnection", title: "Check Connection" };
-  return item;
-}
-
-/** Header rows for a view: the local-mode notice or the signed-in user. */
-async function headerItems(withUser: boolean): Promise<Array<MessageTreeItem | UserHeaderTreeItem>> {
-  const state = await modeReady();
-  if (state.mode === "local") {
-    return [localModeItem(state)];
-  }
-  return withUser && state.user ? [new UserHeaderTreeItem(state.user)] : [];
-}
-
 const localSuffix = (id: string | undefined) => (isLocalId(id) ? " · local (not uploaded yet)" : "");
+
+/** Applies a view's text filter and reports "x of y" next to the view title. */
+function filtered<T>(filter: TreeFilter, items: T[], fields: (item: T) => Array<string | undefined>): T[] {
+  const shown = items.filter((i) => filter.matches(...fields(i)));
+  filter.report(shown.length, items.length);
+  return shown;
+}
+
+const noMatch = (filter: TreeFilter) => new MessageTreeItem("no-match", filter.noMatchText(), "", "filter");
 
 class ProjectTreeItem extends vscode.TreeItem {
   constructor(
@@ -152,27 +140,74 @@ class ProjectPromptTreeItem extends vscode.TreeItem {
   }
 }
 
-type AnamnesisTreeItem = UserHeaderTreeItem | MessageTreeItem | ProjectTreeItem;
+type AnamnesisTreeItem = MessageTreeItem | ProjectTreeItem;
 type ProjectPromptsTreeItem = MessageTreeItem | ProjectPromptTreeItem;
 type CredentialsTreeItem = MessageTreeItem | CredentialSetTreeItem;
-type AiContextTreeItem = MessageTreeItem | AiContextRecordTreeItem;
+type AiContextTreeItem = MessageTreeItem | AiContextRecordTreeItem | AiContextVersionTreeItem;
 
 class AiContextRecordTreeItem extends vscode.TreeItem {
-  constructor(
-    public readonly recordId: string,
-    public readonly projectName: string,
-    preview: string
-  ) {
-    super(projectName, vscode.TreeItemCollapsibleState.None);
+  constructor(public readonly row: AiContextRow, versioned: boolean) {
+    super(
+      row.projectName,
+      versioned ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None
+    );
+    const tokens = typeof row.tokens === "number" ? row.tokens : 0;
+    const chars = typeof row.size === "number" ? row.size : String(row.context ?? "").length;
+    const version = Number(row.version) || 0;
+    this.id = `aiContext:${row._id}`;
     this.contextValue = "aiContext";
-    this.description = preview;
+    this.description = [tokenLabel(tokens), version ? `v${version}` : ""].filter(Boolean).join(" · ") + localSuffix(row._id);
     this.iconPath = new vscode.ThemeIcon("note");
-    this.tooltip = `AI Context: ${projectName}\nClick to view`;
+    this.tooltip = new vscode.MarkdownString(
+      [
+        `**${row.projectName}**${version ? ` · v${version}` : ""}`,
+        "",
+        tokenTooltip(tokens, chars).split("\n").join("  \n"),
+        "",
+        row.updatedAt ? `Updated ${new Date(row.updatedAt).toLocaleString()}` : "",
+        versioned ? "Click to view · expand for versions" : "Click to view",
+      ]
+        .filter((l, i, all) => l || all[i - 1])
+        .join("\n")
+    );
     this.command = {
       command: "anamnesis.openAiContext",
       title: "View AI Context",
-      arguments: [recordId],
+      arguments: [row._id],
     };
+  }
+
+  get recordId(): string {
+    return this.row._id;
+  }
+
+  get projectName(): string {
+    return this.row.projectName;
+  }
+}
+
+class AiContextVersionTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly recordId: string,
+    public readonly projectName: string,
+    public readonly meta: AiContextVersionMeta,
+    public readonly latest: number
+  ) {
+    super(`v${meta.version}${meta.version === latest ? " (latest)" : ""}`, vscode.TreeItemCollapsibleState.None);
+    this.id = `aiContext:${recordId}:v${meta.version}`;
+    this.contextValue = meta.version === latest ? "aiContextVersionLatest" : "aiContextVersion";
+    this.description = versionDescription(meta);
+    this.tooltip = versionTooltip(meta, latest);
+    this.iconPath = new vscode.ThemeIcon(meta.version === latest ? "circle-filled" : "history");
+    this.command = {
+      command: "anamnesis.viewAiContextVersion",
+      title: "View Version",
+      arguments: [this],
+    };
+  }
+
+  get version(): number {
+    return this.meta.version;
   }
 }
 
@@ -202,6 +237,8 @@ class ProjectsProvider implements vscode.TreeDataProvider<AnamnesisTreeItem> {
   private _onDidChange = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
 
+  constructor(readonly filter: TreeFilter) {}
+
   refresh(): void {
     this._onDidChange.fire();
   }
@@ -214,12 +251,10 @@ class ProjectsProvider implements vscode.TreeDataProvider<AnamnesisTreeItem> {
     if (element) {
       return [];
     }
-    const items: AnamnesisTreeItem[] = await headerItems(true);
-    const headerCount = items.length;
-
     try {
       const { projects } = await fetchProjects();
       const seen = new Set<string>();
+      const items: ProjectTreeItem[] = [];
       for (const p of projects) {
         const tag = (p.graph_tag as string) || (p.project_name as string);
         if (!tag || seen.has(tag)) continue;
@@ -234,30 +269,31 @@ class ProjectsProvider implements vscode.TreeDataProvider<AnamnesisTreeItem> {
         const detail = shared ? `${stats} · shared` : isLocal ? `${stats} · local` : stats;
         items.push(new ProjectTreeItem(tag, shared, tag, detail, isLocal));
       }
-      if (items.length === headerCount) {
-        items.push(
+      if (!items.length) {
+        this.filter.report(0, 0);
+        return [
           new MessageTreeItem(
             "none",
-            "No projects yet",
+            "No knowledge graphs yet",
             "Right-click a folder → Create Knowledge Graph",
             "info"
-          )
-        );
+          ),
+        ];
       }
-      return items;
+      const shown = filtered(this.filter, items, (i) => [i.tag, String(i.description ?? "")]);
+      return shown.length ? shown : [noMatch(this.filter)];
     } catch (err) {
       vscode.window.showWarningMessage(
-        `Anamnesis: could not load projects: ${err instanceof Error ? err.message : err}`
+        `Anamnesis: could not load knowledge graphs: ${err instanceof Error ? err.message : err}`
       );
-      items.push(
+      return [
         new MessageTreeItem(
           "load-failed",
-          "Could not load projects",
+          "Could not load knowledge graphs",
           err instanceof Error ? err.message : String(err),
           "error"
-        )
-      );
-      return items;
+        ),
+      ];
     }
   }
 }
@@ -265,6 +301,8 @@ class ProjectsProvider implements vscode.TreeDataProvider<AnamnesisTreeItem> {
 class ProjectPromptsProvider implements vscode.TreeDataProvider<ProjectPromptsTreeItem> {
   private _onDidChange = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
+
+  constructor(readonly filter: TreeFilter) {}
 
   refresh(): void {
     this._onDidChange.fire();
@@ -278,12 +316,10 @@ class ProjectPromptsProvider implements vscode.TreeDataProvider<ProjectPromptsTr
     if (element) {
       return [];
     }
-    const header = await headerItems(false);
-
     try {
       const { projects } = await fetchProjects();
       const seen = new Set<string>();
-      const items: ProjectPromptsTreeItem[] = [];
+      const items: ProjectPromptTreeItem[] = [];
       for (const p of projects) {
         const tag = (p.graph_tag as string) || (p.project_name as string);
         if (!tag || seen.has(tag)) continue;
@@ -293,16 +329,18 @@ class ProjectPromptsProvider implements vscode.TreeDataProvider<ProjectPromptsTr
         items.push(new ProjectPromptTreeItem(tag, tag, detail));
       }
       if (items.length === 0) {
-        items.push(
+        this.filter.report(0, 0);
+        return [
           new MessageTreeItem(
             "none",
             "No projects yet",
             "Create a knowledge graph first",
             "info"
-          )
-        );
+          ),
+        ];
       }
-      return [...(header as ProjectPromptsTreeItem[]), ...items];
+      const shown = filtered(this.filter, items, (i) => [i.tag, String(i.description ?? "")]);
+      return shown.length ? shown : [noMatch(this.filter)];
     } catch (err) {
       vscode.window.showWarningMessage(
         `Anamnesis: could not load projects: ${err instanceof Error ? err.message : err}`
@@ -323,10 +361,13 @@ let projectsProvider: ProjectsProvider;
 let projectPromptsProvider: ProjectPromptsProvider;
 let credentialsProvider: CredentialsProvider;
 let aiContextProvider: AiContextProvider;
+let accountView: AccountViewProvider | undefined;
 
 class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
   private _onDidChange = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
+
+  constructor(readonly filter: TreeFilter) {}
 
   refresh(): void {
     this._onDidChange.fire();
@@ -336,16 +377,23 @@ class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
     return element;
   }
 
+  /** Records are top level (needed by TreeView.reveal). */
+  getParent(): undefined {
+    return undefined;
+  }
+
   async getChildren(element?: AiContextTreeItem): Promise<AiContextTreeItem[]> {
+    if (element instanceof AiContextRecordTreeItem) {
+      return this.versionItems(element);
+    }
     if (element) {
       return [];
     }
-    const header = (await headerItems(false)) as AiContextTreeItem[];
     try {
       const rows = await fetchAiContexts();
       if (!rows.length) {
+        this.filter.report(0, 0);
         return [
-          ...header,
           new MessageTreeItem(
             "none",
             "No AI Context yet",
@@ -354,14 +402,11 @@ class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
           ),
         ];
       }
-      return [
-        ...header,
-        ...rows.map((row: AiContextRow) => {
-          const text = String(row.context || "").replace(/\s+/g, " ").trim();
-          const preview = text.length > 80 ? `${text.slice(0, 80)}…` : text;
-          return new AiContextRecordTreeItem(String(row._id || ""), row.projectName, preview + localSuffix(row._id));
-        }),
-      ];
+      const items = rows.map(
+        (row: AiContextRow) => new AiContextRecordTreeItem(row, aiContextVersioningSupported(row._id))
+      );
+      const shown = filtered(this.filter, items, (i) => [i.projectName]);
+      return shown.length ? shown : [noMatch(this.filter)];
     } catch (err) {
       vscode.window.showWarningMessage(
         `Anamnesis: could not load AI Context: ${err instanceof Error ? err.message : err}`
@@ -376,11 +421,30 @@ class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
       ];
     }
   }
+
+  private async versionItems(record: AiContextRecordTreeItem): Promise<AiContextTreeItem[]> {
+    try {
+      const list = await fetchAiContextVersions(record.recordId);
+      return list.versions.map(
+        (v) => new AiContextVersionTreeItem(record.recordId, record.projectName, v, list.latestVersion)
+      );
+    } catch (err) {
+      if (!aiContextVersioningSupported(record.recordId)) {
+        // Older cloud: show the rows as plain (non-expandable) records from now on.
+        setTimeout(() => this.refresh(), 0);
+      }
+      return [
+        new MessageTreeItem("versions-failed", "Versions not available", err instanceof Error ? err.message : String(err), "warning"),
+      ];
+    }
+  }
 }
 
 class CredentialsProvider implements vscode.TreeDataProvider<CredentialsTreeItem> {
   private _onDidChange = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
+
+  constructor(readonly filter: TreeFilter) {}
 
   refresh(): void {
     this._onDidChange.fire();
@@ -394,13 +458,11 @@ class CredentialsProvider implements vscode.TreeDataProvider<CredentialsTreeItem
     if (element) {
       return [];
     }
-    const header = (await headerItems(false)) as CredentialsTreeItem[];
-
     try {
       const rows = await fetchCredentialSets();
       if (!rows.length) {
+        this.filter.report(0, 0);
         return [
-          ...header,
           new MessageTreeItem(
             "none",
             "No credentials yet",
@@ -409,17 +471,16 @@ class CredentialsProvider implements vscode.TreeDataProvider<CredentialsTreeItem
           ),
         ];
       }
-      return [
-        ...header,
-        ...rows.map((row: CredentialSetRow) => {
-          const id = String(row._id ?? "");
-          const count = Number(row.keyCount ?? 0);
-          const tags = projectTagsOf(row);
-          const tag = tags.length ? ` · ${tags.join(", ")}` : "";
-          const detail = `${count} key${count === 1 ? "" : "s"}${tag}${localSuffix(id)}`;
-          return new CredentialSetTreeItem(id, row.name, detail, row.locked === true);
-        }),
-      ];
+      const items = rows.map((row: CredentialSetRow) => {
+        const id = String(row._id ?? "");
+        const count = Number(row.keyCount ?? 0);
+        const tags = projectTagsOf(row);
+        const tag = tags.length ? ` · ${tags.join(", ")}` : "";
+        const detail = `${count} key${count === 1 ? "" : "s"}${tag}${localSuffix(id)}`;
+        return new CredentialSetTreeItem(id, row.name, detail, row.locked === true);
+      });
+      const shown = filtered(this.filter, items, (i) => [i.setName, String(i.description ?? "")]);
+      return shown.length ? shown : [noMatch(this.filter)];
     } catch (err) {
       vscode.window.showWarningMessage(
         `Anamnesis: could not load credentials: ${err instanceof Error ? err.message : err}`
@@ -465,33 +526,158 @@ export function activate(context: vscode.ExtensionContext): void {
   // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
   setGatewayIdentity(gatewayIdentity());
 
-  projectsProvider = new ProjectsProvider();
+  // Account view (user, key, cloud / local, MCP) above the trees.
+  accountView = new AccountViewProvider(accountSnapshot);
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(AccountViewProvider.viewId, accountView));
+
+  // Each tree gets a text filter (title-bar Filter / Clear Filter buttons).
+  const filterFor = (key: string, noun: string, refresh: () => void) =>
+    new TreeFilter(context.globalState, key, noun, refresh);
+  const projectsFilter = filterFor("projects", "knowledge graphs", () => projectsProvider.refresh());
+  const promptsFilter = filterFor("prompts", "projects", () => projectPromptsProvider.refresh());
+  const credentialsFilter = filterFor("credentials", "credential sets", () => credentialsProvider.refresh());
+  const aiContextFilter = filterFor("aiContext", "AI Context records", () => aiContextProvider.refresh());
+
+  projectsProvider = new ProjectsProvider(projectsFilter);
   const treeView = vscode.window.createTreeView("anamnesis.projects", {
     treeDataProvider: projectsProvider,
     showCollapseAll: false,
   });
+  projectsFilter.attach(treeView);
   context.subscriptions.push(treeView);
 
-  projectPromptsProvider = new ProjectPromptsProvider();
+  projectPromptsProvider = new ProjectPromptsProvider(promptsFilter);
   const promptsTreeView = vscode.window.createTreeView("anamnesis.projectPrompts", {
     treeDataProvider: projectPromptsProvider,
     showCollapseAll: false,
   });
+  promptsFilter.attach(promptsTreeView);
   context.subscriptions.push(promptsTreeView);
 
-  credentialsProvider = new CredentialsProvider();
+  credentialsProvider = new CredentialsProvider(credentialsFilter);
   const credentialsTreeView = vscode.window.createTreeView("anamnesis.aiCredentials", {
     treeDataProvider: credentialsProvider,
     showCollapseAll: false,
   });
+  credentialsFilter.attach(credentialsTreeView);
   context.subscriptions.push(credentialsTreeView);
 
-  aiContextProvider = new AiContextProvider();
+  aiContextProvider = new AiContextProvider(aiContextFilter);
   const aiContextTreeView = vscode.window.createTreeView("anamnesis.aiContext", {
     treeDataProvider: aiContextProvider,
-    showCollapseAll: false,
+    showCollapseAll: true,
   });
+  aiContextFilter.attach(aiContextTreeView);
   context.subscriptions.push(aiContextTreeView);
+
+  for (const [cap, filter] of [
+    ["Projects", projectsFilter],
+    ["Prompts", promptsFilter],
+    ["Credentials", credentialsFilter],
+    ["AiContext", aiContextFilter],
+  ] as const) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(`anamnesis.filter${cap}`, () => filter.prompt()),
+      vscode.commands.registerCommand(`anamnesis.clearFilter${cap}`, () => filter.clear())
+    );
+  }
+
+  // ---- AI Context versions: diff documents, compare, restore, MCP tools popup
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(AI_CONTEXT_SCHEME, new AiContextDocumentProvider()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("anamnesis")) resetAiContextVersioningSupport();
+    }),
+    vscode.commands.registerCommand("anamnesis.openToolsAndSkills", () => ToolsPanel.show()),
+    vscode.commands.registerCommand("anamnesis.viewAiContextVersion", async (item?: AiContextVersionTreeItem) => {
+      if (!(item instanceof AiContextVersionTreeItem)) return;
+      await AiContextPanel.createOrShow(context.extensionUri, item.recordId, "view", () => aiContextProvider.refresh(), item.version);
+    }),
+    vscode.commands.registerCommand("anamnesis.showAiContextHistory", async (item?: AiContextRecordTreeItem) => {
+      if (!(item instanceof AiContextRecordTreeItem)) return;
+      await aiContextTreeView.reveal(item, { expand: true, focus: true, select: true });
+    }),
+    vscode.commands.registerCommand(
+      "anamnesis.compareAiContextVersions",
+      (item?: AiContextRecordTreeItem | AiContextVersionTreeItem) =>
+        withVersionErrors(async () => {
+          const target = versionTarget(item);
+          if (!target) return;
+          const picked = await pickTwoVersions(target.id, target.projectName, target.version ? [target.version] : []);
+          if (picked) await diffVersions(target.id, target.projectName, picked[0], picked[1]);
+        })
+    ),
+    vscode.commands.registerCommand(
+      "anamnesis.compareAiContextWithPrevious",
+      (item?: AiContextRecordTreeItem | AiContextVersionTreeItem) =>
+        withVersionErrors(async () => {
+          const target = versionTarget(item);
+          if (!target) return;
+          const pair = await previousVersion(target.id, target.version);
+          if (!pair) {
+            vscode.window.showInformationMessage(`Anamnesis: no earlier version of "${target.projectName}" is kept.`);
+            return;
+          }
+          await diffVersions(target.id, target.projectName, pair[0], pair[1]);
+        })
+    ),
+    vscode.commands.registerCommand("anamnesis.compareAiContextWithLatest", (item?: AiContextVersionTreeItem) =>
+      withVersionErrors(async () => {
+        if (!(item instanceof AiContextVersionTreeItem)) return;
+        await diffVersions(item.recordId, item.projectName, item.version, await latestVersionOf(item.recordId));
+      })
+    ),
+    vscode.commands.registerCommand(
+      "anamnesis.compareAiContextRendered",
+      (item?: AiContextRecordTreeItem | AiContextVersionTreeItem) =>
+        withVersionErrors(async () => {
+          const target = versionTarget(item);
+          if (!target) return;
+          const latest = await latestVersionOf(target.id);
+          const pair =
+            target.version && target.version !== latest
+              ? ([target.version, latest] as [number, number])
+              : await previousVersion(target.id, target.version);
+          if (!pair) {
+            vscode.window.showInformationMessage(`Anamnesis: "${target.projectName}" has only one version so far.`);
+            return;
+          }
+          await AiContextComparePanel.show(target.id, target.projectName, pair[0], pair[1], () => aiContextProvider.refresh());
+        })
+    ),
+    // From the AI Context panel's buttons (not in the command palette).
+    vscode.commands.registerCommand(
+      "anamnesis.compareAiContextFromPanel",
+      (t: { recordId: string; projectName: string; version?: number }, action: "history" | "compare" | "restore") =>
+        withVersionErrors(async () => {
+          if (!t?.recordId) return;
+          const latest = await latestVersionOf(t.recordId);
+          if (action === "restore" && t.version) {
+            if (await confirmRestore(t.recordId, t.projectName, t.version)) {
+              aiContextProvider.refresh();
+              await AiContextPanel.createOrShow(context.extensionUri, t.recordId, "view", () => aiContextProvider.refresh());
+            }
+            return;
+          }
+          if (action === "history") {
+            const picked = await pickTwoVersions(t.recordId, t.projectName, t.version && t.version !== latest ? [t.version, latest] : []);
+            if (picked) await diffVersions(t.recordId, t.projectName, picked[0], picked[1]);
+            return;
+          }
+          const pair =
+            t.version && t.version !== latest
+              ? ([t.version, latest] as [number, number])
+              : await previousVersion(t.recordId, latest);
+          if (pair) await AiContextComparePanel.show(t.recordId, t.projectName, pair[0], pair[1], () => aiContextProvider.refresh());
+        })
+    ),
+    vscode.commands.registerCommand("anamnesis.restoreAiContextVersion", (item?: AiContextVersionTreeItem) =>
+      withVersionErrors(async () => {
+        if (!(item instanceof AiContextVersionTreeItem)) return;
+        if (await confirmRestore(item.recordId, item.projectName, item.version)) aiContextProvider.refresh();
+      })
+    )
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("anamnesis.openGraph", async () => {
@@ -976,12 +1162,35 @@ let mcpItem: vscode.StatusBarItem;
 let gatewayHealth: GatewayHealth | undefined;
 let syncing = false;
 
+/** Record id / name / version for version commands, from a record row, a version row or nothing. */
+function versionTarget(
+  item: AiContextRecordTreeItem | AiContextVersionTreeItem | undefined
+): { id: string; projectName: string; version?: number } | undefined {
+  if (item instanceof AiContextVersionTreeItem) {
+    return { id: item.recordId, projectName: item.projectName, version: item.version };
+  }
+  if (item instanceof AiContextRecordTreeItem) {
+    return { id: item.recordId, projectName: item.projectName };
+  }
+  vscode.window.showWarningMessage("Anamnesis: select an AI Context record or version in the AI Context view.");
+  return undefined;
+}
+
+async function withVersionErrors(fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    vscode.window.showErrorMessage(`Anamnesis: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function refreshAllViews(): void {
   projectsProvider?.refresh();
   projectPromptsProvider?.refresh();
   credentialsProvider?.refresh();
   aiContextProvider?.refresh();
   GraphPanel.current?.refresh();
+  accountView?.update();
 }
 
 // ---- Status bar (bottom right): Anamnesis Cloud + this IDE's MCP gateway ----
@@ -1099,7 +1308,44 @@ function statusTooltip(): vscode.MarkdownString {
   return md;
 }
 
+/** Data for the Account view (same sources as the status bar). */
+function accountSnapshot(): AccountSnapshot {
+  const state = getModeState();
+  const c = localCounts();
+  const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
+  const u = state.user;
+  const fullName = u ? [u.firstName, u.lastName].filter(Boolean).join(" ").trim() : "";
+  let host = config().serverUrl;
+  try {
+    host = new URL(host).host;
+  } catch {
+    /* keep as typed */
+  }
+  const app = gatewayState(gatewayHealth?.app);
+  return {
+    user: u ? { name: fullName || u.email || u.userId, email: u.email, role: u.role, keyName: u.keyName, userId: u.userId } : undefined,
+    cloud:
+      state.mode === "cloud"
+        ? { light: "green", title: "Connected to cloud", detail: host, server: config().serverUrl }
+        : {
+            light: state.reason === "auth-failed" ? "red" : "yellow",
+            title: "Working locally",
+            detail: `${describeReason(state.reason)}${pending ? ` · ${pending} to upload` : ""}`,
+            server: config().serverUrl || "No server configured",
+          },
+    mcp: {
+      light: app.light,
+      title: app.light === "green" ? "MCP tools ready" : app.light === "yellow" ? "MCP tools: local" : app.light === "red" ? "MCP tools down" : "MCP starting",
+      detail: gatewayHealth?.app?.port ? `${app.status} · port ${gatewayHealth.app.port}` : app.status,
+    },
+    pending,
+    syncing,
+    ide: getGatewayIdentity().label,
+  };
+}
+
 function updateStatus(): void {
+  accountView?.update();
   if (!statusItem || !mcpItem) return;
   const state = getModeState();
   const tooltip = statusTooltip();
@@ -1205,7 +1451,13 @@ async function runSync(manual: boolean): Promise<boolean> {
           askConflict: async (kind, name, renamedTo) => {
             const pick = await vscode.window.showQuickPick(
               [
-                { label: "Overwrite cloud", description: "Replace the cloud copy with the local one", choice: "overwrite" as const },
+                kind === "aiContext"
+                  ? {
+                      label: "Add as new cloud versions",
+                      description: "The local versions become the newest cloud versions (older ones stay in history)",
+                      choice: "overwrite" as const,
+                    }
+                  : { label: "Overwrite cloud", description: "Replace the cloud copy with the local one", choice: "overwrite" as const },
                 { label: "Keep both", description: `Upload the local copy as "${renamedTo}"`, choice: "rename" as const },
                 { label: "Skip", description: "Keep it on this machine for now (asked again next sync)", choice: "skip" as const },
               ],
