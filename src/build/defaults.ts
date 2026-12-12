@@ -31,6 +31,11 @@ export function defaultBuildPrompt(ide: Ide): string {
     : PROMPT_START + PROMPT_PLAN + PROMPT_END;
 }
 
+/** Second line of the Chat button's prompt (no build instructions). */
+export function chatPromptSuffix(ide: Ide): string {
+  return ide === "cursor" ? "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. " + PROMPT_END : PROMPT_END;
+}
+
 /** The prompt text to use: the setting, or the IDE default when it is empty. */
 export function effectiveBuildPrompt(setting: string | undefined, ide: Ide): string {
   return (setting ?? "").trim() || defaultBuildPrompt(ide);
@@ -83,6 +88,30 @@ export function resolveSettings(fields: Field[], stored: unknown): HarnessSettin
     out[f.id] = params;
   }
   return out;
+}
+
+/** Parameter ids that hold a model's reasoning effort (Cursor: "effort" or "reasoning"; Codex: "effort"). */
+const EFFORT_PARAMS = ["effort", "reasoning"];
+
+/** Model and effort names for the AI Context toolbar ("Claude Opus 5.5", "Max"). */
+export function modelAndEffort(opts: Pick<HarnessOptions, "fields">, settings: HarnessSettings): { model: string; effort: string } {
+  const name = (o: { label: string; short?: string } | undefined, fallback: string) => o?.short ?? (o ? short(o.label) : fallback);
+  let model = "Default";
+  let effort = "Default";
+  const custom = String(settings.customModel ?? "").trim();
+  for (const f of opts.fields) {
+    const v = settings[f.id];
+    if (f.type === "select" && f.id === "model") {
+      model = custom || name(f.options.find((o) => o.value === v), String(v || "Default"));
+    } else if (f.type === "select" && f.id === "effort") {
+      effort = name(f.options.find((o) => o.value === v), String(v || "Default"));
+    } else if (f.type === "params") {
+      const p = (f.byModel[String(settings[f.modelField] ?? "")] ?? []).find((x) => EFFORT_PARAMS.includes(x.id));
+      const pv = isObject(v) ? v[p?.id ?? ""] : undefined;
+      if (p && typeof pv === "string") effort = name(p.options.find((o) => o.value === pv), pv);
+    }
+  }
+  return { model, effort };
 }
 
 /** "Terminal (applies model…)" -> "Terminal". */

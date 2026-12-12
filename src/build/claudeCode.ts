@@ -18,7 +18,7 @@ import type { BuildRequest, HarnessOptions, HarnessSettings } from "./types";
 const EXTENSION_ID = "anthropic.claude-code";
 
 export const CLAUDE_MODELS = [
-  { value: "", label: "Default (your Claude Code setting)" },
+  { value: "", label: "Default (your Claude Code setting)", short: "Claude Code default" },
   { value: "opus", label: "Opus (latest)" },
   { value: "sonnet", label: "Sonnet (latest)" },
   { value: "fable", label: "Fable (latest)" },
@@ -26,7 +26,7 @@ export const CLAUDE_MODELS = [
 ];
 
 export const CLAUDE_EFFORTS = [
-  { value: "", label: "Default" },
+  { value: "", label: "Default", short: "Default" },
   { value: "low", label: "Low" },
   { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
@@ -150,7 +150,7 @@ export const claudeCode: HarnessAdapter = {
       name: `Claude Code · ${name}`,
       cwd: req.workspaceFolder,
       cliPath: cli,
-      args: claudeArgs(s, `Build ${name}`),
+      args: claudeArgs(s, `${req.kind === "chat" ? "Chat" : "Build"} ${name}`),
       text: req.prompt,
       paste: readiness.ready,
     });

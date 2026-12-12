@@ -88,7 +88,7 @@ export const copilot: HarnessAdapter = {
           type: "select",
           label: "Model",
           options: [
-            { value: "", label: "Keep the current chat model" },
+            { value: "", label: "Keep the current chat model", short: "Current chat model" },
             ...models.map((m) => ({ value: `${m.vendor}::${m.id}`, label: `${m.name} (${m.vendor})` })),
           ],
           value: "",
@@ -98,7 +98,7 @@ export const copilot: HarnessAdapter = {
           type: "select",
           label: "Effort",
           options: [
-            { value: "", label: "Model default" },
+            { value: "", label: "Model default", short: "Model default" },
             { value: "low", label: "Low" },
             { value: "medium", label: "Medium" },
             { value: "high", label: "High" },

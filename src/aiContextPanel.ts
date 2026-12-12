@@ -10,7 +10,7 @@ import {
 import { tokenLabel } from "./contextTokens";
 import { parseTodos, summarizeTodos } from "./contextTodos";
 import { diffWithDraft, relativeTime } from "./aiContextVersions";
-import { browseFolder, planBuild, startBuild } from "./build/buildService";
+import { browseFolder, planBuild, startBuild, startChat, toolbarDefaults } from "./build/buildService";
 import type { BuildTarget } from "./build/types";
 import { ICONS } from "./icons";
 
@@ -50,6 +50,13 @@ export class AiContextPanel {
     this._recordId = recordId;
     this._mode = mode;
     this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
+    vscode.workspace.onDidChangeConfiguration(
+      (e) => {
+        if (this._mode === "view" && e.affectsConfiguration("anamnesis.build")) void this._postDefaults();
+      },
+      null,
+      this._disposables
+    );
     this._panel.webview.onDidReceiveMessage(
       (msg) => this._onMessage(msg),
       null,
@@ -96,6 +103,18 @@ export class AiContextPanel {
   private _buildTarget(): BuildTarget | undefined {
     if (!this._recordId) return undefined;
     return { recordId: this._recordId, projectName: this._projectName, version: this._shown || this._latest, latestVersion: this._latest };
+  }
+
+  /** Toolbar: model and effort that Build and Chat use (Anamnesis Settings → Build). */
+  private async _postDefaults(): Promise<void> {
+    const ext = AiContextPanel.extension;
+    if (!ext) return;
+    try {
+      const d = await toolbarDefaults(ext);
+      this._panel.webview.postMessage({ type: "defaults", ...d });
+    } catch (err) {
+      this._panel.webview.postMessage({ type: "defaults", model: "", effort: "", note: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   /** BUILD popup: the defaults from Anamnesis Settings → Build, and the Project Workspace to confirm. */
@@ -172,6 +191,7 @@ export class AiContextPanel {
           mermaid: rendered.hasMermaid && mermaidExtensionInstalled(),
           mermaidSkipped: rendered.hasMermaid && !mermaidExtensionInstalled(),
         });
+        void this._postDefaults();
         if (this._buildOnLoad) {
           this._buildOnLoad = false;
           await this._openBuild();
@@ -207,6 +227,20 @@ export class AiContextPanel {
         case "build":
           await this._openBuild();
           return;
+        case "chat": {
+          const t = this._buildTarget();
+          const ext = AiContextPanel.extension;
+          if (!t || !ext) return;
+          try {
+            const result = await startChat(ext, t);
+            void vscode.window.showInformationMessage(`Anamnesis: ${result.message}`);
+          } catch (err) {
+            void vscode.window.showErrorMessage(`Anamnesis: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            this._panel.webview.postMessage({ type: "chatDone" });
+          }
+          return;
+        }
         case "buildDefaults":
           await vscode.commands.executeCommand("anamnesis.openSettings", "build");
           return;
@@ -374,16 +408,30 @@ export class AiContextPanel {
     .status { margin-top: 12px; min-height: 1.2em; }
     .status.err { color: var(--vscode-errorForeground); }
     .mermaid { margin: 12px 0; }
-    .metaRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -6px 0 16px; }
-    .metaRow .sub { margin: 0 auto 0 0; }
-    .actions { display: flex; gap: 2px; flex-wrap: wrap; }
-    button[hidden] { display: none; }
-    button.icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 4px;
-      background: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); }
-    button.icon:hover { background: var(--vscode-toolbar-hoverBackground, rgba(127,127,127,0.2)); }
-    button.icon:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-    button.icon.primary { color: var(--vscode-button-background); }
-    button.icon svg { width: 16px; height: 16px; }
+    .metaRow { margin: -8px 0 10px; }
+    .metaRow .sub { margin: 0; }
+    button[hidden], .toolbar [hidden] { display: none !important; }
+    .toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 18px; padding: 6px 8px; border-radius: 6px;
+      background: var(--vscode-editorWidget-background, rgba(127,127,127,0.08));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border, rgba(127,127,127,0.35))); }
+    .toolbar .spacer { flex: 1; }
+    .toolbar .sep { width: 1px; align-self: stretch; margin: 2px 2px; background: var(--vscode-panel-border, rgba(127,127,127,0.35)); }
+    button.icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; border-radius: 4px;
+      background: var(--vscode-button-secondaryBackground, rgba(127,127,127,0.18)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+      border: 1px solid var(--vscode-button-border, rgba(127,127,127,0.35)); }
+    button.icon:hover, button.lbl.secondary:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(127,127,127,0.3)); }
+    button.icon:focus-visible, button.lbl:focus-visible, .chip:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+    button.icon svg, button.lbl svg, .chip svg { width: 16px; height: 16px; flex: none; }
+    button.lbl { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 4px; font-weight: 600;
+      border: 1px solid var(--vscode-button-border, transparent); }
+    button.lbl:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+    button.lbl.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border-color: var(--vscode-button-border, rgba(127,127,127,0.35)); }
+    .chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 13px; cursor: pointer; font-size: 12px;
+      border: 1px solid var(--vscode-panel-border, rgba(127,127,127,0.35)); color: var(--vscode-foreground);
+      background: var(--vscode-badge-background, rgba(127,127,127,0.2)); background: color-mix(in srgb, var(--vscode-badge-background, #616161) 35%, transparent); }
+    .chip:hover { border-color: var(--vscode-focusBorder); }
+    .chip .k { color: var(--vscode-descriptionForeground); }
+    .chip b { font-weight: 600; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dlg-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 10; }
     .dlg-backdrop[hidden] { display: none; }
     .dlg { width: min(520px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px 18px; border-radius: 6px;
@@ -430,13 +478,18 @@ function viewBody(): string {
   return `<h1 id="title"></h1>
     <div class="metaRow">
       <span id="meta" class="sub"></span>
-      <span class="actions" role="toolbar" aria-label="AI Context actions">
-        ${iconButton("editBtn", "edit", "Edit", true)}
-        ${iconButton("buildBtn", "build", "Build: open a new chat with Claude Code, Cursor, GitHub Copilot or Codex", false, "primary")}
-        ${iconButton("historyBtn", "history", "Compare versions…", true)}
-        ${iconButton("compareBtn", "compare", "Compare rendered with the previous version", true)}
-        ${iconButton("restoreBtn", "restore", "Restore this version (saves its text as the new latest version)", true)}
-      </span>
+    </div>
+    <div class="toolbar" role="toolbar" aria-label="AI Context actions">
+      ${iconButton("editBtn", "edit", "Edit", true)}
+      ${iconButton("historyBtn", "history", "Compare versions…", true)}
+      ${iconButton("compareBtn", "compare", "Compare rendered with the previous version", true)}
+      ${iconButton("restoreBtn", "restore", "Restore this version (saves its text as the new latest version)", true)}
+      <span class="spacer"></span>
+      <span class="chip" id="modelChip" role="button" tabindex="0" hidden title="Default AI model for Build and Chat. Click to change (Anamnesis Settings → Build).">${ICONS.sparkle}<span class="k">Model</span><b id="modelName"></b></span>
+      <span class="chip" id="effortChip" role="button" tabindex="0" hidden title="Default effort for Build and Chat. Click to change (Anamnesis Settings → Build).">${ICONS.settings}<span class="k">Effort</span><b id="effortName"></b></span>
+      <span class="sep"></span>
+      <button id="buildBtn" class="lbl" title="Build: asks for the Project Workspace, then opens a new chat with the build prompt typed in">${ICONS.build}Build</button>
+      <button id="chatBtn" class="lbl secondary" title="Chat: opens a new chat with this AI Context loaded through Anamnesis MCP">${ICONS.chat}Chat</button>
     </div>
     <div id="md" class="md"></div>
     <div id="note" class="note"></div>
@@ -505,6 +558,11 @@ function viewScript(mermaid: boolean): string {
       document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
       document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
       const $ = (id) => document.getElementById(id);
+      $("chatBtn").addEventListener("click", () => { $("chatBtn").disabled = true; cmd("chat"); });
+      for (const id of ["modelChip", "effortChip"]) {
+        $(id).addEventListener("click", () => cmd("buildDefaults"));
+        $(id).addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); cmd("buildDefaults"); } });
+      }
       const dlg = $("buildDlg");
       let canStart = false, starting = false;
       function setStatus(text, err) { $("dlgStatus").textContent = text || ""; $("dlgStatus").className = "dstatus" + (err ? " err" : ""); }
@@ -544,6 +602,19 @@ function viewScript(mermaid: boolean): string {
           return;
         }
         if (msg.type === "buildFolder") { $("dlgFolder").value = msg.folder; return; }
+        if (msg.type === "chatDone") { $("chatBtn").disabled = false; return; }
+        if (msg.type === "defaults") {
+          $("modelName").textContent = msg.model || "";
+          $("effortName").textContent = msg.effort || "";
+          $("modelChip").hidden = !msg.model;
+          $("effortChip").hidden = !msg.effort;
+          const via = msg.harness ? " Used by " + msg.harness + "." : "";
+          $("modelChip").title = "Default AI model for Build and Chat." + via + (msg.note ? " " + msg.note : "") + " Click to change (Anamnesis Settings → Build).";
+          $("effortChip").title = "Default effort for Build and Chat." + via + " Click to change (Anamnesis Settings → Build).";
+          $("buildBtn").title = "Build" + (msg.harness ? " with " + msg.harness : "") + ": asks for the Project Workspace, then opens a new chat with the build prompt typed in";
+          $("chatBtn").title = "Chat" + (msg.harness ? " with " + msg.harness : "") + ": opens a new chat with this AI Context loaded through Anamnesis MCP";
+          return;
+        }
         if (msg.type === "buildStatus") {
           if (msg.done) { closeDlg(); setStatus(""); $("dlgStart").disabled = false; return; }
           if (msg.running) { setStatus(msg.detail); return; }

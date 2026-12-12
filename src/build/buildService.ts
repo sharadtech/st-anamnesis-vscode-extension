@@ -11,6 +11,8 @@ import {
   HARNESS_IDS,
   HARNESS_SETTING_KEY,
   Ide,
+  chatPromptSuffix,
+  modelAndEffort,
   defaultBuildPrompt,
   effectiveBuildPrompt,
   migrateStoredChoices,
@@ -19,7 +21,7 @@ import {
   summarizeSettings,
 } from "./defaults";
 import { HarnessAdapter, HarnessContext, bool } from "./harness";
-import { buildPrompt } from "./prompt";
+import { buildPrompt, chatPrompt } from "./prompt";
 import type { BuildResult, BuildTarget, HarnessId, HarnessOptions, HarnessSettings } from "./types";
 
 /**
@@ -247,4 +249,34 @@ export async function startBuild(ext: vscode.ExtensionContext, target: BuildTarg
   const stored = ext.globalState.get<StoredChoices>(CHOICES_KEY, {});
   if (folder) await ext.globalState.update(CHOICES_KEY, { ...stored, folders: { ...(stored.folders ?? {}), [target.projectName]: folder } });
   return r.adapter.open({ target, harness: r.adapter.id, settings: r.settings, workspaceFolder: folder, instructions, prompt }, r.ctx);
+}
+
+/** AI Context toolbar: the harness, model and effort that Build and Chat use. */
+export interface ToolbarDefaults {
+  harness?: string;
+  model: string;
+  effort: string;
+  /** Why Build / Chat can't run, or that the configured harness isn't available here. */
+  note?: string;
+}
+
+export async function toolbarDefaults(ext: vscode.ExtensionContext): Promise<ToolbarDefaults> {
+  const r = await resolveBuild(ext);
+  if (!r.options) return { model: "", effort: "", note: r.note };
+  return { harness: r.options.label, ...modelAndEffort(r.options, r.settings), note: r.note };
+}
+
+/**
+ * Chat button: opens the default harness, like Build, with only the AI Context to load and the IDE's chat
+ * text typed in. Runs in the Project Workspace last used for this project (or the matching workspace folder).
+ */
+export async function startChat(ext: vscode.ExtensionContext, target: BuildTarget): Promise<BuildResult> {
+  const r = await resolveBuild(ext);
+  if (!r.adapter || !r.options) throw new Error(r.note ?? "No harness is available.");
+  const folder = guessFolder(ext, target.projectName);
+  const prompt = chatPrompt(target, chatPromptSuffix(r.ctx.ide));
+  return r.adapter.open(
+    { kind: "chat", target, harness: r.adapter.id, settings: r.settings, workspaceFolder: folder, instructions: "", prompt },
+    r.ctx
+  );
 }

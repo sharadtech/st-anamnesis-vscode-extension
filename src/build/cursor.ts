@@ -133,7 +133,11 @@ export const cursor: HarnessAdapter = {
           type: "select",
           label: "Model",
           options: [
-            { value: "", label: `Keep Cursor's current model${currentModel ? ` (${currentModel.label})` : ""}` },
+            {
+              value: "",
+              label: `Keep Cursor's current model${currentModel ? ` (${currentModel.label})` : ""}`,
+              short: currentModel?.label ?? "Cursor's current model",
+            },
             ...catalog.models.map((m) => ({ value: m.id, label: m.label })),
           ],
           value: "",

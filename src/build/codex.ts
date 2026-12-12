@@ -111,7 +111,7 @@ export const codex: HarnessAdapter = {
           label: "Model",
           options: models.length
             ? models.map((m) => ({ value: m.id, label: m.label + (m.id === model ? " (your default)" : "") }))
-            : [{ value: "", label: "Codex default" }],
+            : [{ value: "", label: "Codex default", short: "Codex default" }],
           value: model && models.some((m) => m.id === model) ? model : models[0]?.id ?? "",
         },
         { id: "params", type: "params", label: "Model settings", modelField: "model", byModel, value: {} },

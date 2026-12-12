@@ -10,6 +10,8 @@ export interface FieldOption {
   label: string;
   /** Extra hint shown in the option (e.g. "costs more"). */
   hint?: string;
+  /** Short name for the AI Context toolbar (e.g. "Claude Code default" for an empty model). */
+  short?: string;
 }
 
 /** A setting in the popup. `select` / `checkbox` / `text`; `params` = per-model parameter selects. */
@@ -61,6 +63,8 @@ export interface BuildTarget {
 }
 
 export interface BuildRequest {
+  /** "chat": the Chat button (AI Context loaded, no build instructions). Default "build". */
+  kind?: "build" | "chat";
   target: BuildTarget;
   harness: HarnessId;
   settings: HarnessSettings;

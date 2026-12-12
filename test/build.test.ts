@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bracketedPaste, buildPrompt } from "../src/build/prompt";
+import { bracketedPaste, buildPrompt, chatPrompt } from "../src/build/prompt";
 import { cursorModelSwitchArg, parseCodexConfig, parseCodexModels, parseCursorCatalog } from "../src/build/catalogs";
 import { claudeArgs } from "../src/build/claudeCode";
 import { codexArgs } from "../src/build/codex";
@@ -127,6 +127,8 @@ test("CLI readiness: Claude Code onboarding + folder trust, Codex folder trust",
 // ---- Anamnesis Settings → Build defaults
 
 import {
+  chatPromptSuffix,
+  modelAndEffort,
   defaultBuildPrompt,
   effectiveBuildPrompt,
   migrateStoredChoices,
@@ -232,4 +234,32 @@ test("companion extensions per IDE, installed once", () => {
   // Handled before (installed, then removed by the user): not reinstalled on start, only by the command.
   assert.deepEqual(companionsToInstall("cursor", installed, ["mermaidchart.vscode-mermaid-chart"], false), []);
   assert.deepEqual(companionsToInstall("cursor", installed, ["mermaidchart.vscode-mermaid-chart"], true), ["mermaidchart.vscode-mermaid-chart"]);
+});
+
+test("chat prompt: loads that AI Context version, then the IDE's chat text only", () => {
+  assert.equal(
+    chatPrompt({ projectName: "zz-web-version-test", version: 7 }, chatPromptSuffix("cursor")),
+    'Use Anamnesis and fetch the project context against the key = zz-web-version-test (version 7: call get_project_context with key "zz-web-version-test" and version 7).\n' +
+      "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."
+  );
+  assert.equal(chatPromptSuffix("vscode"), "Ask before destructive or irreversible actions.");
+});
+
+test("toolbar model and effort names", () => {
+  // Claude Code: model select + effort select, custom model id wins.
+  const claude: Field[] = [
+    { id: "model", type: "select", label: "Model", options: [{ value: "", label: "Default (your Claude Code setting)", short: "Claude Code default" }, { value: "opus", label: "Opus (latest)" }], value: "" },
+    { id: "customModel", type: "text", label: "Other model id", value: "" },
+    { id: "effort", type: "select", label: "Effort", options: [{ value: "", label: "Default", short: "Default" }, { value: "xhigh", label: "Extra high" }], value: "" },
+  ];
+  assert.deepEqual(modelAndEffort({ fields: claude }, { model: "", customModel: "", effort: "" }), { model: "Claude Code default", effort: "Default" });
+  assert.deepEqual(modelAndEffort({ fields: claude }, { model: "opus", customModel: "", effort: "xhigh" }), { model: "Opus", effort: "Extra high" });
+  assert.equal(modelAndEffort({ fields: claude }, { model: "opus", customModel: "claude-opus-5-5", effort: "" }).model, "claude-opus-5-5");
+  // Cursor / Codex: effort is a per-model parameter ("effort" or "reasoning").
+  assert.deepEqual(modelAndEffort({ fields }, resolveSettings(fields, { model: "opus", params: { effort: "max" } })), { model: "Opus", effort: "Max" });
+  const reasoning: Field[] = [
+    { id: "model", type: "select", label: "Model", options: [{ value: "gpt", label: "GPT-5.3 Codex" }], value: "gpt" },
+    { id: "params", type: "params", label: "Model settings", modelField: "model", value: {}, byModel: { gpt: [{ id: "reasoning", label: "Reasoning", options: [{ value: "high", label: "High" }], default: "high" }] } },
+  ];
+  assert.deepEqual(modelAndEffort({ fields: reasoning }, resolveSettings(reasoning, {})), { model: "GPT-5.3 Codex", effort: "High" });
 });

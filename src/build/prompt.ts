@@ -21,11 +21,7 @@ export interface PromptInput {
 export function buildPrompt(p: PromptInput): string {
   const t = p.target;
   const where = p.workspaceFolder ? ` in the project workspace ${p.workspaceFolder}` : " in this workspace";
-  const lines: string[] = [
-    `Use Anamnesis and fetch the project context against the key = ${t.projectName}` +
-      (t.version ? ` (version ${t.version}: call get_project_context with key "${t.projectName}" and version ${t.version}).` : "."),
-    `Treat that AI Context as the specification and build it${where}.`,
-  ];
+  const lines: string[] = [fetchContextLine(t), `Treat that AI Context as the specification and build it${where}.`];
   const todos = p.todos;
   if (todos && todos.total > 0) {
     const versionArg = t.version ? `, version ${t.version}` : "";
@@ -41,6 +37,19 @@ export function buildPrompt(p: PromptInput): string {
   if (extra) lines.push(extra);
   if (p.ultracode) lines.push("ultracode");
   return lines.join("\n\n");
+}
+
+/** First line of the Build and Chat prompts: load that exact AI Context version through Anamnesis MCP. */
+export function fetchContextLine(t: Pick<BuildTarget, "projectName" | "version">): string {
+  return (
+    `Use Anamnesis and fetch the project context against the key = ${t.projectName}` +
+    (t.version ? ` (version ${t.version}: call get_project_context with key "${t.projectName}" and version ${t.version}).` : ".")
+  );
+}
+
+/** Chat button: load the AI Context, then the IDE's chat text (see defaults.ts chatPromptSuffix). */
+export function chatPrompt(target: Pick<BuildTarget, "projectName" | "version">, suffix: string): string {
+  return [fetchContextLine(target), suffix.trim()].filter(Boolean).join("\n");
 }
 
 /**
