@@ -142,7 +142,7 @@ import type { Field } from "../src/build/types";
 test("default build prompt: VS Code and Cursor texts; empty setting uses the IDE default", () => {
   assert.equal(
     defaultBuildPrompt("vscode"),
-    "Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Ask before destructive or irreversible actions."
+    "Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions."
   );
   assert.equal(
     defaultBuildPrompt("cursor"),
@@ -208,7 +208,9 @@ test("popup summary line", () => {
 test("migration from the old Build page's choices", () => {
   const stored = {
     harness: "codex",
-    instructions: defaultBuildPrompt("vscode"),
+    // The old built-in text (before the browser line): not a customisation.
+    instructions:
+      "Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Ask before destructive or irreversible actions.",
     perHarness: { codex: { settings: { model: "gpt-6", params: { effort: "high" } } }, cursor: { settings: { mode: "plan" } } },
     folders: { p: "/x" },
   };

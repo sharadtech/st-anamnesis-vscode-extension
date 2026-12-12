@@ -23,21 +23,22 @@ export const HARNESS_SETTING_KEY: Record<HarnessId, string> = {
 const PROMPT_START = "Implement everything it describes, following its architecture, conventions and constraints. ";
 const PROMPT_PLAN = "Start with a short plan, then build and test it step by step. ";
 const PROMPT_END = "Ask before destructive or irreversible actions.";
+/** Line asking the agent to test web UIs in the IDE's own browser (Build and Chat prompts). */
+const BROWSER_LINE: Record<Ide, string> = {
+  cursor: "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. ",
+  vscode: "Use Integrated Browser MCP Tool to test within VS Code Integrated browser. ",
+};
+/** Built-in text before the browser line was added (treated as "not customised" when migrating). */
+const LEGACY_DEFAULT_PROMPT = PROMPT_START + PROMPT_PLAN + PROMPT_END;
 
-/** "Default Prompt for BUILDING Project" when the setting is empty: different in Cursor (browser testing tool). */
+/** "Default Prompt for BUILDING Project" when the setting is empty: names the IDE's browser testing tool. */
 export function defaultBuildPrompt(ide: Ide): string {
-  return ide === "cursor"
-    ? PROMPT_START + PROMPT_PLAN + "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. " + PROMPT_END
-    : PROMPT_START + PROMPT_PLAN + PROMPT_END;
+  return PROMPT_START + PROMPT_PLAN + BROWSER_LINE[ide] + PROMPT_END;
 }
 
 /** Second line of the Chat button's prompt (no build instructions). */
 export function chatPromptSuffix(ide: Ide): string {
-  return (
-    (ide === "cursor"
-      ? "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. "
-      : "Use Integrated Browser MCP Tool to test within VS Code Integrated browser. ") + PROMPT_END
-  );
+  return BROWSER_LINE[ide] + PROMPT_END;
 }
 
 /** The prompt text to use: the setting, or the IDE default when it is empty. */
@@ -173,7 +174,7 @@ export function migrateStoredChoices(
       ? st.instructions
       : "";
   // The old built-in text is the VS Code default now: leave the setting empty so each IDE uses its own default.
-  const builtIn = [defaultBuildPrompt("vscode"), defaultBuildPrompt("cursor")];
+  const builtIn = [defaultBuildPrompt("vscode"), defaultBuildPrompt("cursor"), LEGACY_DEFAULT_PROMPT];
   if (!existing.defaultPrompt && prompt.trim() && !builtIn.includes(prompt.trim())) out.defaultPrompt = prompt.trim();
   const per = isObject(st.perHarness) ? st.perHarness : {};
   for (const h of HARNESS_IDS) {
