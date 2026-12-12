@@ -33,7 +33,11 @@ export function defaultBuildPrompt(ide: Ide): string {
 
 /** Second line of the Chat button's prompt (no build instructions). */
 export function chatPromptSuffix(ide: Ide): string {
-  return ide === "cursor" ? "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. " + PROMPT_END : PROMPT_END;
+  return (
+    (ide === "cursor"
+      ? "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. "
+      : "Use Integrated Browser MCP Tool to test within VS Code Integrated browser. ") + PROMPT_END
+  );
 }
 
 /** The prompt text to use: the setting, or the IDE default when it is empty. */

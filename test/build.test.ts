@@ -242,7 +242,10 @@ test("chat prompt: loads that AI Context version, then the IDE's chat text only"
     'Use Anamnesis and fetch the project context against the key = zz-web-version-test (version 7: call get_project_context with key "zz-web-version-test" and version 7).\n' +
       "Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."
   );
-  assert.equal(chatPromptSuffix("vscode"), "Ask before destructive or irreversible actions.");
+  assert.equal(
+    chatPromptSuffix("vscode"),
+    "Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions."
+  );
 });
 
 test("toolbar model and effort names", () => {

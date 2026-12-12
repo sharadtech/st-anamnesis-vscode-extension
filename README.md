@@ -175,7 +175,7 @@ Every change of the text is saved as a **new version**, whether it comes from an
 
 Open an AI Context (or a version of it) and press **Build** (the rocket icon), or right-click a record or version → **Build with AI…**. A small popup shows which agent and settings will be used, asks for the **Project Workspace** (type a path or **Browse…** to any folder; remembered per project), and **START** opens the new chat.
 
-The preview's toolbar shows the default **Model** and **Effort** (click either to change them). **Chat** opens the same agent with a new chat that only loads that AI Context version through Anamnesis MCP, followed by *"Ask before destructive or irreversible actions."* In Cursor that line is preceded by *"Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser."* Chat doesn't ask for a folder: it uses the project's last Project Workspace.
+The preview's toolbar shows the default **Model** and **Effort** (click either to change them). **Chat** opens the same agent with a new chat that only loads that AI Context version through Anamnesis MCP, followed by a line to test in the IDE's own browser: *"Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."* in Cursor, and *"Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions."* in VS Code. Chat doesn't ask for a folder: it uses the project's last Project Workspace.
 
 The defaults are set once in **Anamnesis Settings → Build** (the popup's **Change defaults** link opens it). Only the agents available in the current IDE are offered, with their live model lists. VS Code and Cursor keep separate defaults.
 
