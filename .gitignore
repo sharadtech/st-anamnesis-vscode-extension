@@ -146,3 +146,5 @@ vite.config.ts.timestamp-*
 .vscode/**
 *.vsix
 .DS_Store
+# Planning notes (local only, never published)
+.cursor/plans/
