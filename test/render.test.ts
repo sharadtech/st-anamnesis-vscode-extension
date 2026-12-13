@@ -96,3 +96,12 @@ test("mermaid: parsed before drawing; errors shown in place, leftovers removed",
   assert.equal(hasMermaid, true);
   assert.match(html, /<div class="mermaid">sequenceDiagram\n  A-&gt;&gt;B: one#59; two<\/div>/);
 });
+
+test("page find bar is injected in the preview script (no IDE find widget)", async () => {
+  const { PAGE_FIND_JS, PAGE_FIND_CSS } = await import("../src/pageFind");
+  assert.ok(!PAGE_FIND_JS.includes("`") && !PAGE_FIND_JS.includes("${"), "plain JS, safe inside the webview template");
+  assert.match(PAGE_FIND_JS, /window\.anamnesisFind = \{ open: open, close: close, refresh: refresh \}/);
+  assert.match(PAGE_FIND_JS, /CSS\.highlights\.set\("anm-find"/);
+  assert.match(PAGE_FIND_CSS, /::highlight\(anm-find-current\)/);
+  new Function(PAGE_FIND_JS); // parses
+});

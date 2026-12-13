@@ -28,6 +28,7 @@ import { diffWithDraft, relativeTime } from "./aiContextVersions";
 import { browseFolder, planBuild, startBuild, startChat, toolbarDefaults } from "./build/buildService";
 import type { BuildTarget } from "./build/types";
 import { ICONS } from "./icons";
+import { PAGE_FIND_CSS, PAGE_FIND_JS } from "./pageFind";
 
 export type AiContextPanelMode = "view" | "edit";
 
@@ -125,8 +126,8 @@ export class AiContextPanel {
       "anamnesisAiContext",
       mode === "view" ? "AI Context" : recordId ? "Edit AI Context" : "New AI Context",
       column,
-      // enableFindWidget: Cmd/Ctrl+F (and the Search button) open the IDE's find bar over the page.
-      { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true }
+      // Find: the page's own find bar (pageFind.ts), not enableFindWidget (see there why).
+      { enableScripts: true, retainContextWhenHidden: true }
     );
     AiContextPanel.current = new AiContextPanel(panel, recordId, mode);
     AiContextPanel.current._onSaved = onSaved;
@@ -357,10 +358,6 @@ export class AiContextPanel {
           this._version = undefined;
           await this._load();
           return;
-        case "find":
-          // The page's find bar (enableFindWidget); the preview is the active editor after its button click.
-          await vscode.commands.executeCommand("editor.action.webvieweditor.showFind");
-          return;
         case "buildDefaults":
           await vscode.commands.executeCommand("anamnesis.openSettings", "build");
           return;
@@ -574,6 +571,7 @@ export class AiContextPanel {
     .dlg .dstatus { font-size: 12px; margin-left: 4px; }
     .dlg .dstatus.err { color: var(--vscode-errorForeground); }
     ${MARKDOWN_TASKS_CSS}
+    ${PAGE_FIND_CSS}
     .live { color: var(--vscode-descriptionForeground); }
     .live.on { color: var(--vscode-charts-green, #2ea043); }
     .newer { margin: -6px 0 12px; padding: 6px 10px; border-radius: 4px; font-size: 12px;
@@ -684,6 +682,7 @@ function viewScript(mermaid: boolean): string {
   return `(function () {
       const vscode = acquireVsCodeApi();
       ${MARKDOWN_TASKS_JS}
+      ${PAGE_FIND_JS}
       const title = document.getElementById("title");
       const md = document.getElementById("md");
       const note = document.getElementById("note");
@@ -695,7 +694,7 @@ function viewScript(mermaid: boolean): string {
       document.getElementById("historyBtn").addEventListener("click", () => cmd("history"));
       document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
       document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
-      document.getElementById("findBtn").addEventListener("click", () => { showAllTasks(); cmd("find"); });
+      document.getElementById("findBtn").addEventListener("click", () => window.anamnesisFind.open());
       const refreshBtn = document.getElementById("refreshBtn");
       refreshBtn.addEventListener("click", () => {
         refreshBtn.classList.add("spinning");
@@ -772,6 +771,7 @@ function viewScript(mermaid: boolean): string {
         }
         md.setAttribute("data-filter", filter);
         md.querySelectorAll(".tf").forEach((b) => b.classList.toggle("on", b.getAttribute("data-filter") === filter));
+        window.anamnesisFind.refresh();
       }
       const $ = (id) => document.getElementById(id);
       $("showLatest").addEventListener("click", (e) => { e.preventDefault(); cmd("showLatest"); });

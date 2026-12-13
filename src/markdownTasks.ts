@@ -252,9 +252,7 @@ export const MARKDOWN_TASKS_JS = `
       md.querySelectorAll(".sec-hidden").forEach(function (n) { n.classList.remove("sec-hidden"); });
     });
   }
-  document.addEventListener("keydown", function (e) {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "f" || e.key === "F")) showAllTasks();
-  });
+
   document.addEventListener("click", function (e) {
     const target = e.target;
     if (!target || !target.closest) return;

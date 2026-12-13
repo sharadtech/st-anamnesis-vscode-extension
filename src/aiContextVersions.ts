@@ -7,6 +7,7 @@ import {
 } from "./api";
 import { MERMAID_RENDER_JS, escapeHtml, getNonce, mermaidExtensionInstalled, renderMarkdown } from "./aiContextPanel";
 import { MARKDOWN_TASKS_CSS, MARKDOWN_TASKS_JS } from "./markdownTasks";
+import { PAGE_FIND_CSS, PAGE_FIND_JS } from "./pageFind";
 import { compactNumber } from "./contextTokens";
 
 /**
@@ -240,7 +241,7 @@ export class AiContextComparePanel {
       "anamnesisAiContextCompare",
       `${projectName}: v${left} ↔ v${right}`,
       vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true }
+      { enableScripts: true, retainContextWhenHidden: true }
     );
     AiContextComparePanel.current = new AiContextComparePanel(panel, id, projectName, left, right, onRestored);
     AiContextComparePanel.current.render();
@@ -343,6 +344,7 @@ export class AiContextComparePanel {
   .note { color: var(--vscode-descriptionForeground); font-size: 12px; padding: 4px 12px; }
   .err { color: var(--vscode-errorForeground); padding: 12px; }
   ${MARKDOWN_TASKS_CSS}
+  ${PAGE_FIND_CSS}
 </style>
 ${mermaidScript}
 </head><body>
@@ -368,6 +370,7 @@ ${mermaidScript}
   const vscode = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
   ${MARKDOWN_TASKS_JS}
+  ${PAGE_FIND_JS}
   let latest = 0, syncing = false;
   for (const s of ["left", "right"]) {
     $(s + "Sel").addEventListener("change", (e) => vscode.postMessage({ type: "select", side: s, version: Number(e.target.value) }));
@@ -405,6 +408,7 @@ ${mermaidScript}
       }
       $(s + "Meta").textContent = side.meta;
       $(s + "Md").innerHTML = side.html;
+      window.anamnesisFind.refresh();
       $(s + "Restore").hidden = side.version === latest;
     }
     if (msg.mermaid && window.mermaid) {
