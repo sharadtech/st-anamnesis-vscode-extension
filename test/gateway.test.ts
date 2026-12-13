@@ -186,7 +186,14 @@ if (process.env.ANAMNESIS_TEST_ROLE === "ide") {
     assert.deepEqual(sharedState().ports, { vscode: vscode.port, cursor: cursor.port });
 
     const fromCursor = await callTool(cursor.port, "get_credentials", { name: "STJenkins" });
-    assert.equal(fromCursor.entries[0].value, "s3cret");
+    // No secret value anywhere in the answer: only the env file path and variable names.
+    assert.ok(!JSON.stringify(fromCursor).includes("s3cret"));
+    assert.equal(fromCursor.file, path.join(home, ".anamnesis", "credentials", "stjenkins.env"));
+    assert.deepEqual(fromCursor.variables, [{ key: "password", variable: "STJENKINS_PASSWORD", type: "password" }]);
+    assert.match(fromCursor.usage, /^set -a; \. '.*stjenkins\.env'; set \+a; <command using "\$STJENKINS_PASSWORD">$/);
+    assert.equal(fs.statSync(fromCursor.file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(fromCursor.file)).mode & 0o777, 0o700);
+    assert.match(fs.readFileSync(fromCursor.file, "utf-8"), /^STJENKINS_PASSWORD='s3cret'$/m);
     assert.deepEqual(fromCursor.servedBy, { ide: "Cursor", mode: "cloud" });
 
     // Fix 5: VS Code's local-mode answer says why instead of only "not found".

@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { applyClaudeCodeGuards, applyIdeGuards } from "./agentGuards";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
@@ -334,12 +335,38 @@ is available on localhost. Ciphertext is stored on the Anamnesis server; decrypt
 happens only inside the extension.
 
 - \`list_credential_sets\` - names and metadata of saved credential sets (no secret values), including whether a set is locked in the sidebar.
-- \`get_credentials(name)\` - decrypt a named set locally and return key/value pairs.
+- \`get_credentials(name)\` - decrypts the set inside the extension and writes it to a private env file,
+  \`~/.anamnesis/credentials/<set>.env\` (readable only by the user, deleted automatically after a few minutes).
+  It returns the file path, the environment variable for each key (\`<SET>_<KEY>\`, e.g. \`MAILING_SERVER_PASSWORD\`)
+  and a usage line. **It never returns the values**, so they stay out of the conversation, the model provider
+  and the chat history. Keep it that way.
 
 Use \`get_credentials\` only when the user refers to a stored credential set
 (for example "use my Production database credentials"). A set may be tagged
 with multiple Anamnesis projects; prefer a set whose \`projectTags\` include
 the current project when more than one match exists.
+
+### Using the credentials file
+
+- **Load it only inside the command that needs it** and reference the variables:
+  \`set -a; . '<file>'; set +a; ssh "$MAILING_SERVER_USERNAME@$MAILING_SERVER_HOST"\`
+  (or inside \`bash -c '...'\`). In Python / Node, load it with a dotenv library in code that does not print it.
+- Multi-line values (private keys, certificates) are in their own files: the variable ending in \`_FILE\`
+  holds that path (e.g. \`ssh -i "$DEPLOY_SSH_KEY_FILE"\`).
+- For Docker, load the file and pass names through: \`docker run -e MAILING_SERVER_PASSWORD ...\`
+  (\`--env-file\` would keep the quotes).
+- **Never** open, \`cat\`, \`head\`, \`tail\`, \`less\`, \`grep\`, copy, attach or print the file or its
+  side files, and never \`echo\` a credential variable. Never run \`env\`, \`printenv\`, \`set\` or \`declare -p\`.
+- **Avoid output that echoes secrets**: no \`curl -v\` / \`--trace\`, \`set -x\`, \`ssh -v\` or debug logging.
+  Prefer \`curl -u "$X_USER:$X_PASSWORD"\`, \`-K\` / \`--netrc-file\` configs written from the variables,
+  \`sshpass -e\`, \`PGPASSWORD\`, \`MYSQL_PWD\` and similar.
+- **Never** write the values into project files, commits, AI Context, memory files or the chat. If the user
+  asks for a config file that needs them, generate it from the variables in a command (e.g. \`envsubst\`)
+  without reading the values back.
+- If a command fails and its output may contain a secret, describe the failure without quoting that output.
+- If a step truly needs the visible value (e.g. typing it into a browser login form), ask the user to do that
+  step; the value is not available to you through these tools.
+- The file expires after a few minutes (\`expiresAt\`). If it is gone, call \`get_credentials\` again.
 
 Each IDE (VS Code, Cursor) runs its own gateway with its own Anamnesis settings;
 Claude Code uses a shared one served by whichever IDE is open. Both tools return
@@ -583,6 +610,29 @@ export interface RegisterResult {
   claudeCode?: { configPath: string; skillPath: string; configUpdated: boolean };
   /** Non-fatal problem syncing Claude Code (IDE install still succeeded). */
   claudeCodeError?: string;
+  /** Rules that keep agents from reading exported credential files (agentGuards.ts). */
+  guards: string[];
+  guardErrors: string[];
+}
+
+/** Adds (or removes) the credential-file guards for Claude Code and this IDE; problems are reported, not thrown. */
+async function syncAgentGuards(kind: IdeKind, add: boolean): Promise<{ applied: string[]; errors: string[] }> {
+  const applied: string[] = [];
+  const errors: string[] = [];
+  try {
+    const r = applyClaudeCodeGuards(add);
+    if (r !== "skipped") applied.push(`Claude Code permissions.deny (${r})`);
+  } catch (err) {
+    errors.push(`Claude Code: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const ide = kind === "cursor" ? "cursor" : "vscode";
+  try {
+    const r = await applyIdeGuards(ide, add);
+    applied.push(`${ide === "cursor" ? "Cursor globalCursorIgnoreList" : "VS Code chat.tools.terminal.autoApprove"} (${r})`);
+  } catch (err) {
+    errors.push(`${ide === "cursor" ? "Cursor" : "VS Code"}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { applied, errors };
 }
 
 export async function registerAiTools(): Promise<RegisterResult> {
@@ -622,6 +672,8 @@ export async function registerAiTools(): Promise<RegisterResult> {
     }
   }
 
+  const guards = await syncAgentGuards(ide.kind, true);
+
   return {
     mcpUpdated: true,
     skillWritten: true,
@@ -631,6 +683,8 @@ export async function registerAiTools(): Promise<RegisterResult> {
     ideLabel: ide.label,
     claudeCode,
     claudeCodeError,
+    guards: guards.applied,
+    guardErrors: guards.errors,
   };
 }
 
@@ -658,6 +712,9 @@ export function unregisterAiTools(): UnregisterResult {
       skillRemoved = true;
     }
   }
+
+  // Credential-file guards: Claude Code now; this IDE's setting is updated in the background.
+  void syncAgentGuards(ide.kind, false);
 
   return { mcpRemoved, skillRemoved, ideLabel: ide.label };
 }

@@ -185,6 +185,8 @@ export class SettingsPanel {
           claudeMcpPath: res.claudeCode?.configPath,
           claudeSkillPath: res.claudeCode?.skillPath,
           claudeError: res.claudeCodeError,
+          guards: res.guards,
+          guardErrors: res.guardErrors,
         });
         const targets = [res.ideLabel, ...(res.claudeCode ? ["Claude Code"] : [])].join(", ");
         const reload = await vscode.window.showInformationMessage(
@@ -647,6 +649,10 @@ export class SettingsPanel {
                     "<br>Claude Code skill: " + escapeHtml(msg.claudeSkillPath)
                   : "") +
                 (msg.claudeError ? "<br>Claude Code not updated: " + escapeHtml(msg.claudeError) : "") +
+                (msg.guards && msg.guards.length
+                  ? "<br>Rules that keep agents from reading exported credentials: " + escapeHtml(msg.guards.join(", "))
+                  : "") +
+                (msg.guardErrors && msg.guardErrors.length ? "<br>Not applied: " + escapeHtml(msg.guardErrors.join("; ")) : "") +
                 "<br>Reload the window if the agent does not see the tools yet."
             );
           } else {

@@ -314,6 +314,11 @@
         "command": "anamnesis.installCompanions",
         "title": "Anamnesis: Install Companion Extensions",
         "icon": "$(extensions)"
+      },
+      {
+        "command": "anamnesis.deleteExportedCredentials",
+        "title": "Anamnesis: Delete Exported Credentials Now",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -642,6 +647,13 @@
           "type": "boolean",
           "default": true,
           "description": "When creating a knowledge graph, skip files and folders matched by the project's root .gitignore file."
+        },
+        "anamnesis.credentials.exportTtlMinutes": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "maximum": 1440,
+          "markdownDescription": "Credentials for AI: minutes a credential set given to an agent stays on disk. `get_credentials` writes the set to a private env file in `~/.anamnesis/credentials/` (instead of returning the values to the agent); the file is deleted after this time, when the IDE window that wrote it closes, or with **Anamnesis: Delete Exported Credentials Now**."
         },
         "anamnesis.build.terminalPasteDelayMs": {
           "type": "number",

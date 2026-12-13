@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { config, fetchCredentialSet, fetchCredentialSets, isNetworkError, projectTagsOf } from "./api";
 import { contextForCipher, decryptCredentialSet } from "./credentialsCrypto";
+import { DEFAULT_EXPORT_TTL_MINUTES, exportCredentialSet, shellQuote } from "./credentialsExport";
 import { LOCAL_GRAPH_TOOLS } from "./graphQuery";
 import { describeReason, getModeState, isLocalMode, markOffline, modeReady } from "./mode";
 
@@ -78,6 +79,20 @@ export function getGatewayIdentity(): GatewayIdentity {
   return identity;
 }
 
+/** Minutes an exported credentials file lives (setting anamnesis.credentials.exportTtlMinutes). */
+let exportTtlMinutes = DEFAULT_EXPORT_TTL_MINUTES;
+export function setCredentialExportTtl(minutes: number | undefined): void {
+  const n = Number(minutes);
+  exportTtlMinutes = Number.isFinite(n) && n > 0 ? Math.min(1440, Math.max(1, Math.round(n))) : DEFAULT_EXPORT_TTL_MINUTES;
+}
+
+/** Rules returned with every export (also in the skill). */
+export const CREDENTIAL_FILE_RULES =
+  'Load the file only inside the command that needs it and reference the variables, e.g. "$NAME_PASSWORD". ' +
+  "Never open, cat, head, grep, copy or print the file, never echo the variables, never run env / printenv / set / declare -p, " +
+  "and avoid flags that print secrets (curl -v, --trace, set -x, ssh -v, debug logging). Never write the values into files, " +
+  "commits, AI Context, memory or chat. If a step needs the visible value (e.g. a browser login form), ask the user to do it.";
+
 /** Who answered a tool call, so agents (and users) can tell cloud from local answers. */
 function servedBy() {
   const s = getModeState();
@@ -135,7 +150,11 @@ function createServer(): McpServer {
     "get_credentials",
     {
       description:
-        "Fetch a named Anamnesis credential set, decrypt it inside the local extension, and return plaintext key/value pairs. Use only when the user refers to stored credentials.",
+        "Make a named Anamnesis credential set available to your shell commands WITHOUT returning its values: the set is " +
+        "decrypted inside the local extension and written to a private env file (~/.anamnesis/credentials/<set>.env, " +
+        "readable only by the user, deleted automatically after a few minutes). Returns the file path, the environment " +
+        "variable for each key and a usage line; never the values. " + CREDENTIAL_FILE_RULES +
+        " Use only when the user refers to stored credentials.",
       inputSchema: {
         name: z.string(),
       },
@@ -157,12 +176,28 @@ function createServer(): McpServer {
       }
       const detail = await fetchCredentialSet(match._id);
       const entries = decryptCredentialSet(detail.cipher, await contextForCipher(detail.cipher));
+      // The values stay on this machine: only the file path and variable names go back to the agent.
+      const exported = exportCredentialSet({
+        setName: detail.name,
+        entries,
+        ttlMinutes: exportTtlMinutes,
+        writer: { app: identity.app, pid: process.pid },
+      });
+      const example = exported.variables.find((v) => v.type === "password" && !v.file) ?? exported.variables[0];
+      const exampleRef = example ? '"$' + example.variable + '"' : "the variables";
       return textResult({
         servedBy: servedBy(),
         name: detail.name,
         description: detail.description || "",
         projectTags: projectTagsOf(detail),
-        entries: entries.map((e) => ({ key: e.key, type: e.type, value: e.value })),
+        file: exported.file,
+        expiresAt: exported.expiresAt,
+        variables: exported.variables,
+        usage: "set -a; . " + shellQuote(exported.file) + "; set +a; <command using " + exampleRef + ">",
+        rules: CREDENTIAL_FILE_RULES,
+        note:
+          "Values are not included. Multi-line values (keys, certificates) are in their own files; their variable " +
+          "(ending in _FILE) holds that path. Call get_credentials again to rewrite an expired file.",
       });
     },
   );

@@ -242,8 +242,14 @@ test("gateway: credentials endpoint decrypts local sets offline; bad token rejec
   const client = await mcpClient(info.url, info.token);
   const list = text(await client.callTool({ name: "list_credential_sets", arguments: {} }));
   assert.ok(list.sets.some((s: any) => s.name === "Offline DB"));
-  const got = text(await client.callTool({ name: "get_credentials", arguments: { name: "offline db" } }));
-  assert.equal(got.entries[0].value, "postgres://x");
+  const raw = await client.callTool({ name: "get_credentials", arguments: { name: "offline db" } });
+  // The value never comes back to the agent: it is in a private env file.
+  assert.ok(!JSON.stringify(raw).includes("postgres://x"));
+  const got = text(raw);
+  assert.equal(got.entries, undefined);
+  assert.deepEqual(got.variables, [{ key: "URL", variable: "OFFLINE_DB_URL", type: "text" }]);
+  assert.equal(fs.statSync(got.file).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(got.file, "utf-8"), /^OFFLINE_DB_URL='postgres:\/\/x'$/m);
   await client.close();
 
   const res = await fetch(info.graphUrl, { method: "POST", headers: { Authorization: "Bearer nope" }, body: "{}" });

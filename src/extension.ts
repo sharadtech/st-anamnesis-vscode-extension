@@ -67,10 +67,12 @@ import {
   GatewayHealth,
   getCredentialsMcpInfo,
   getGatewayIdentity,
+  setCredentialExportTtl,
   setGatewayIdentity,
   startCredentialsMcpServer,
   stopCredentialsMcpServer,
 } from "./credentialsMcpServer";
+import { deleteAllExports, deleteOwnExports, sweepExpired } from "./credentialsExport";
 
 
 // ---- Sidebar tree views (Knowledge Graphs, Project Prompts, Credentials, AI Context) ----
@@ -534,6 +536,40 @@ export function activate(context: vscode.ExtensionContext): void {
   void migrateBuildSettings(context);
   const companionLog = (line: string) => console.log(`[Anamnesis] ${line}`);
   installCompanionsOnStartup(context, companionLog);
+
+  // Credential sets given to agents live in expiring env files (~/.anamnesis/credentials): sweep on start
+  // (crash leftovers) and every minute; this window's files are deleted on shutdown (deactivate).
+  const exportTtl = () =>
+    setCredentialExportTtl(vscode.workspace.getConfiguration("anamnesis.credentials").get<number>("exportTtlMinutes"));
+  exportTtl();
+  const sweep = () => {
+    try {
+      sweepExpired();
+    } catch (err) {
+      console.log(`[Anamnesis] credentials sweep: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  sweep();
+  const sweepTimer = setInterval(sweep, 60_000);
+  sweepTimer.unref?.();
+  context.subscriptions.push(
+    { dispose: () => clearInterval(sweepTimer) },
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("anamnesis.credentials.exportTtlMinutes")) exportTtl();
+    }),
+    vscode.commands.registerCommand("anamnesis.deleteExportedCredentials", () => {
+      try {
+        const deleted = deleteAllExports().filter((f) => f.endsWith(".env"));
+        void vscode.window.showInformationMessage(
+          deleted.length
+            ? `Anamnesis: deleted ${deleted.length} exported credential file${deleted.length === 1 ? "" : "s"} (${deleted.join(", ")}).`
+            : "Anamnesis: no exported credential files on disk."
+        );
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Anamnesis: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })
+  );
   context.subscriptions.push(
     vscode.commands.registerCommand("anamnesis.installCompanions", () => installCompanionsCommand(context, companionLog))
   );
@@ -1650,6 +1686,12 @@ function relativizeUri(uri?: vscode.Uri): string | undefined {
 export function deactivate(): Promise<void> {
   if (GraphPanel.current) {
     GraphPanel.current.dispose();
+  }
+  // Credential files this window wrote for agents; files of other windows expire on their own.
+  try {
+    deleteOwnExports({ pid: process.pid });
+  } catch {
+    /* the sweep in another window or the next start removes them */
   }
   // Returned so the IDE waits: the release tells other windows to take over at once.
   return stopCredentialsMcpServer();

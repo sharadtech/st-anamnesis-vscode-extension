@@ -16,7 +16,7 @@ Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://www.a
 - **Versioned AI Context.** Every save creates a version. Compare any two side by side (text diff or rendered with Mermaid diagrams) and restore an older one. Agents merge their updates into the latest version instead of overwriting it.
 - **Knowledge graphs.** Scan a workspace into one graph of code, config, build and documentation (TypeScript, Java, Maven, AEM, NGINX, Apache, Bash, Jenkins, Markdown). Browse it as a table or an interactive graph.
 - **MCP tools and skill for your agents.** Graph queries, AI Context read/save/compare, build progress and encrypted credentials, for Copilot, Cursor's agent, Claude Code and Codex.
-- **Credentials for AI.** Encrypted key/value sets that agents can use without the secrets ever being stored in their config.
+- **Credentials for AI.** Encrypted key/value sets that agents use in their commands **without the values ever entering the chat**: they get a short-lived private env file, never the secrets themselves.
 - **Works offline.** Everything also works locally and uploads when Anamnesis Cloud is reachable again.
 
 ## Quick start
@@ -124,7 +124,30 @@ The **Credentials for AI** view stores named key/value sets for agents (database
 
 - **+** adds a set. Click an unlocked set to edit it; a locked set opens read-only with **Copy** on every field. Rows have **Copy name**, **Lock / Unlock** and **Delete** (hidden while locked).
 - Tag a set with one or more Anamnesis projects; agents prefer a set tagged with the current project.
-- Agents call `list_credential_sets` (names and metadata only) and `get_credentials(name)` (decrypted locally).
+- Agents call `list_credential_sets` (names and metadata only) and `get_credentials(name)`.
+
+### How agents use a set without seeing it
+
+Anything a tool returns to an agent becomes part of the conversation: it goes to the AI provider and stays in the chat history. So `get_credentials` **never returns the values**. It decrypts the set inside the extension and writes it to a private env file, then tells the agent only the file path and variable names:
+
+```
+~/.anamnesis/credentials/mailing-server.env      (folder 0700, file 0600)
+MAILING_SERVER_HOST, MAILING_SERVER_USERNAME, MAILING_SERVER_PASSWORD
+usage: set -a; . '~/.anamnesis/credentials/mailing-server.env'; set +a; <command using "$MAILING_SERVER_PASSWORD">
+```
+
+- Variables are named `<SET>_<KEY>`, so a key called `path` or `user` can't overwrite shell variables and several sets can be loaded together. Multi-line values (SSH keys, certificates) get their own file; the variable ending in `_FILE` holds its path.
+- **Files expire** after `anamnesis.credentials.exportTtlMinutes` (default 15). They are also deleted when the IDE window that wrote them closes, and any IDE removes leftovers on start. **Anamnesis: Delete Exported Credentials Now** deletes them all.
+- **The skill tells agents** to load the file only inside the command that needs it; never open, `cat` or print it; never run `env` / `printenv`; avoid output that echoes secrets (`curl -v`, `set -x`); and ask you to do any step that needs the visible value, such as typing a password into a login form.
+- **Read guards** are added by **Install MCP & Skill** and removed by **Remove AI Tools**:
+
+| Agent | Guard |
+|---|---|
+| Claude Code | `permissions.deny` in `~/.claude/settings.json`: the Read tool, `cat` / `head` / `tail` / `less` / `more` / `grep` / `cp` of the folder, bare `env` and `printenv` are refused. Loading the file with `.` keeps working. |
+| VS Code (Copilot agent) | `chat.tools.terminal.autoApprove`: commands that read the folder, `env` and `printenv` always ask for your approval. |
+| Cursor | `cursor.general.globalCursorIgnoreList` gets `**/.anamnesis/credentials/**` (best effort: Cursor documents it for workspace files). Otherwise Cursor's agent relies on the skill's instructions. |
+
+**What this does and doesn't protect.** The values no longer reach the AI provider or the chat history just because an agent fetched them. They still can if an agent deliberately reads the file in a way the guards don't anticipate (for example `python -c`), or if a command prints them. Values fetched with earlier versions of Anamnesis remain in those old chats; rotate those secrets if that matters. While a file exists, any program running as your user can read it, as with any file in your home folder.
 
 ## Sidebar and Account panel
 
@@ -156,7 +179,7 @@ The configs hold only a local bearer token, never your Secret Key.
 | `get_build_progress(key, version?)` | The TODO list with each item's status and the `next` item |
 | `update_build_progress(key, version?, updates)` | Set items `in_progress` / `completed` / `cancelled` (in place, no new version) |
 
-**`anamnesis-credentials`:** `list_credential_sets`, `get_credentials(name)`.
+**`anamnesis-credentials`:** `list_credential_sets` (names and metadata), `get_credentials(name)` (writes a private, expiring env file and returns its path and variable names, never the values; see [Credentials for AI](#credentials-for-ai)).
 
 The skill tells agents to read the latest version before saving, merge rather than overwrite, remove obsolete sections explicitly, and add **Mermaid diagrams** (architecture, sequences, data models, state machines) before saving. It recognises these requests:
 
@@ -222,6 +245,7 @@ Most settings are edited in **Anamnesis Settings** (gear icon in the Knowledge G
 | `anamnesis.build.claudeCode`, `.cursor`, `.copilot`, `.codex` | `{}` | Each agent's model, effort and mode (edit them in Settings → Build) |
 | `anamnesis.build.defaultPrompt` | `""` | Default Prompt for BUILDING Project; empty = the IDE default |
 | `anamnesis.build.terminalPasteDelayMs` | `2500` | Wait before typing the prompt into a terminal CLI (Claude Code, Codex) |
+| `anamnesis.credentials.exportTtlMinutes` | `15` | Minutes a credential set given to an agent stays on disk as an env file (1–1440) |
 
 ## Supported project types
 

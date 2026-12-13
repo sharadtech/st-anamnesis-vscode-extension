@@ -16,3 +16,5 @@ exImages/**
 logo.svg
 logo.png
 test/**
+.cursor/**
+.claude/**
