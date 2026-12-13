@@ -5,7 +5,7 @@ import {
   fetchAiContextVersions,
   restoreAiContextVersion,
 } from "./api";
-import { escapeHtml, getNonce, mermaidExtensionInstalled, renderMarkdown } from "./aiContextPanel";
+import { MERMAID_RENDER_JS, escapeHtml, getNonce, mermaidExtensionInstalled, renderMarkdown } from "./aiContextPanel";
 import { compactNumber } from "./contextTokens";
 
 /**
@@ -407,7 +407,7 @@ ${mermaidScript}
     if (msg.mermaid && window.mermaid) {
       const dark = document.body.classList.contains("vscode-dark") || document.body.classList.contains("vscode-high-contrast");
       window.mermaid.initialize({ startOnLoad: false, securityLevel: "loose", theme: dark ? "dark" : "default" });
-      window.mermaid.run({ querySelector: ".mermaid" });
+      ${MERMAID_RENDER_JS}
     }
   });
 })();

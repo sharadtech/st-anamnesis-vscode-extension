@@ -541,7 +541,7 @@ function viewScript(mermaid: boolean): string {
     ? `if (msg.mermaid && window.mermaid) {
             const dark = document.body.classList.contains("vscode-dark") || document.body.classList.contains("vscode-high-contrast");
             window.mermaid.initialize({ startOnLoad: false, securityLevel: "loose", theme: dark ? "dark" : "default" });
-            window.mermaid.run({ querySelector: ".mermaid" });
+            ${MERMAID_RENDER_JS}
           }`
     : "";
   return `(function () {
@@ -693,6 +693,22 @@ function todoLabel(text: string): string {
   if (!s.total) return "";
   return `TODO ${s.completed}/${s.total} completed${s.inProgress ? ` (${s.inProgress} in progress)` : ""}`;
 }
+
+/**
+ * Webview JS that renders every `.mermaid` block one at a time with its own id. `mermaid.run` on several
+ * diagrams that share node names (e.g. two versions side by side) draws them into the first one.
+ */
+export const MERMAID_RENDER_JS = `(async () => {
+        let n = 0;
+        for (const el of document.querySelectorAll(".mermaid")) {
+          if (el.getAttribute("data-processed")) continue;
+          try {
+            const r = await window.mermaid.render("anm" + Date.now().toString(36) + "x" + n++, el.textContent || "");
+            el.innerHTML = r.svg;
+            el.setAttribute("data-processed", "true");
+          } catch (e) { /* stays as text */ }
+        }
+      })();`;
 
 export function mermaidExtensionInstalled(): boolean {
   return MERMAID_EXTENSION_IDS.some((id) => !!vscode.extensions.getExtension(id));

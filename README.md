@@ -1,100 +1,275 @@
 # Anamnesis Cloud
 
-A VS Code extension that builds, uploads, and visualizes **Anamnesis knowledge graphs** on [Anamnesis Cloud](https://www.anamnesis.cloud). Use it for AI-assisted architecture, dependency analysis, and impact exploration across multi-language codebases.
+**Give your AI agents a memory of your projects, then let them build from it.**
 
-## What's new
+Anamnesis keeps a **versioned AI Context** (a Markdown project brief) and a **knowledge graph** for each of your projects, and serves both to your agents through MCP. From any AI Context, one click opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with the right model, effort and prompt already typed in, ready to **build** the project or **chat** about it.
 
-- **Build with AI** — A **Build** button on an AI Context asks for the project folder and opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with the prompt already typed in, using the model, effort, context, fast and mode defaults from **Anamnesis Settings → Build**. You review it and send.
-- **AI Context versions** — Every save (MCP, IDE or web) creates a new version, and the newest 10 are kept. Expand a record to see its versions. Compare any two side by side (text diff or rendered with Mermaid), and restore an older one as the new latest version. MCP saves **merge** into the latest version by default, and agents can read and compare older versions.
-- **Token counts** — AI Context rows show an input-token estimate (`≈12.4k tokens`) instead of a text preview, so you can pick a model that fits.
-- **Account panel and filters** — A new **Account** panel shows who is signed in, the API key, cloud / local status and this IDE's MCP gateway, with a **MCP Tools & Skills** popup. Every sidebar view has a **Filter** box, and **Projects** is now **Knowledge Graphs**.
-- **AI Context** — Save a Markdown project brief against a project name. Click a row to read it (tables, and Mermaid when a Mermaid extension is installed). Hover for **Copy**, **Edit**, and **Delete**. Chat can create and fetch these records through MCP.
-- **Credentials for AI** — Store encrypted key/value credential sets in the sidebar and tag them to one or more Anamnesis projects. Agents can list and decrypt them locally via MCP.
-- **Project Prompts** — Manage per-project prompts with **Prompt Parameters**, optional **Skip verification via AI Model**, and a **View** action that renders original, AI-generated, and parameter text as markdown.
+Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://www.anamnesis.cloud) or fully offline.
 
-## Key features
+![AI Context preview with the Build and Chat toolbar](exImages/screenshots/ai-context-preview.png)
 
-- **Create knowledge graphs** — Right-click a workspace folder → **Anamnesis: Create Knowledge Graph**
-- **Account panel** — Signed-in user, API key name, cloud / local status, MCP gateway status, and a **MCP Tools & Skills** popup listing every tool the gateway serves and the installed skills
-- **Knowledge Graphs tree** — Browse graphs stored on the Anamnesis Cloud Server
-- **Filters** — Every sidebar view has a **Filter** button (live text filter) and **Clear Filter**
-- **Project Prompts** — Add, view, edit, and delete prompts for a selected project (parameters + optional skip-AI save)
-- **Credentials for AI** — Encrypted named credential sets, multi-project tags, and local MCP tools for agents
-- **AI Context** — Versioned Markdown briefs per project name, with token estimates, a read-only viewer, side-by-side version compare, restore, and MCP tools that merge, read and compare versions from chat
-- **Dual viewer**
-  - **Table view** (default): fast render and text filtering for large graphs
-  - **Graph view**: Cytoscape.js force-directed, circle, grid, concentric, or preset layouts
-- **Node inspection** — Label, kind, community, source file, line, and neighbors
-- **Click to source** — Open the original file at the correct line from the graph
-- **AI tools** — **Install MCP & Skill** (Settings) or **Anamnesis: Enable AI Tools (MCP + Skill)** registers graph MCP plus a localhost **anamnesis-credentials** MCP server and an agent skill. Paths follow the host IDE (Cursor vs VS Code).
-- **Settings panel** — Server URL, credentials, default tag, **Test Connection**, **Save**, and **Install MCP & Skill**
+## Highlights
+
+- **Build with AI.** Press **Build** on an AI Context, confirm the project folder, and **START**: a new Claude Code, Cursor, GitHub Copilot or Codex chat opens with your default model and effort and a build prompt typed in. You review it and send.
+- **Chat with AI.** **Chat** opens the same agent with only that AI Context loaded, for questions, reviews or smaller changes.
+- **Resumable builds.** When the AI Context has a TODO list, the agent records its progress there, so an interrupted build picks up where it stopped.
+- **Versioned AI Context.** Every save creates a version. Compare any two side by side (text diff or rendered with Mermaid diagrams) and restore an older one. Agents merge their updates into the latest version instead of overwriting it.
+- **Knowledge graphs.** Scan a workspace into one graph of code, config, build and documentation (TypeScript, Java, Maven, AEM, NGINX, Apache, Bash, Jenkins, Markdown). Browse it as a table or an interactive graph.
+- **MCP tools and skill for your agents.** Graph queries, AI Context read/save/compare, build progress and encrypted credentials, for Copilot, Cursor's agent, Claude Code and Codex.
+- **Credentials for AI.** Encrypted key/value sets that agents can use without the secrets ever being stored in their config.
+- **Works offline.** Everything also works locally and uploads when Anamnesis Cloud is reachable again.
+
+## Quick start
+
+1. Install the extension and open **Anamnesis** in the activity bar.
+2. Open **Anamnesis Settings** (gear icon), enter your Client Id and Secret Key from [Anamnesis Cloud](https://www.anamnesis.cloud) (optional: without them everything is stored on this machine), then click **Install MCP & Skill**.
+3. Right-click a project folder in the Explorer → **Anamnesis: Create Knowledge Graph**.
+4. Ask your agent: *"Create Anamnesis Context for the project : &lt;project path&gt; and store it against the project name = &lt;project name&gt;"*. Or add one yourself with **+** in the **AI Context** view.
+5. Open the AI Context and press **Build** or **Chat**.
+
+## Build and Chat with AI
+
+![Build popup: agent and settings, Project Workspace, START](exImages/screenshots/build-popup.png)
+
+Open an AI Context (or one of its versions). The toolbar shows the **Model** and **Effort** that will be used, next to two buttons:
+
+- **Build** opens a small popup. It shows the agent and its settings (with a **Change defaults** link), and asks for the **Project Workspace**: type a path or **Browse…** to any folder; it is remembered per project. **START** opens a new chat with the build prompt typed in.
+- **Chat** opens a new chat right away, with only this AI Context loaded through Anamnesis MCP.
+
+You can also right-click a record or version in the **AI Context** view → **Build with AI…**. Nothing is ever sent for you: you review the prompt and press Enter or Send.
+
+| Agent | Available in | Settings applied | How it opens |
+|---|---|---|---|
+| **Claude Code** | VS Code, Cursor | Model, effort (low … max), start mode (plan, accept edits, auto), **Ultracode** | **Terminal** (default): the Claude Code CLI starts with these settings and the prompt is typed into its input box. **Chat panel**: a new session with the prompt typed in; pick the model and effort in the panel. |
+| **Cursor** | Cursor | Mode (Agent / Plan / Ask), model, and that model's own **Context**, **Effort** and **Fast** options | A new Cursor chat with the prompt typed in (Cursor first asks "Create chat with prompt"). |
+| **GitHub Copilot** | VS Code | Mode, model, effort | A new Copilot chat with the prompt typed in. Effort is applied through a user-level custom agent **Anamnesis Build**. |
+| **Codex** | VS Code, Cursor (when installed) | Model and its reasoning effort | The Codex CLI in a terminal, with the Anamnesis MCP server added for that session only (your Codex config is not changed). |
+
+### What the prompts say
+
+**Build** asks the agent to:
+1. load that exact AI Context version through Anamnesis MCP;
+2. treat it as the specification and build it in the Project Workspace;
+3. if it has a TODO list, call `get_build_progress` first, continue from the next open item, and mark items `in_progress` / `completed` with `update_build_progress` as it goes;
+4. follow the **Default Prompt for BUILDING Project** (see below).
+
+**Chat** contains only the first step plus one line about testing in the IDE's browser.
+
+Default texts:
+
+| | Default Prompt for BUILDING Project | Chat line |
+|---|---|---|
+| **VS Code** | *Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions.* | *Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions.* |
+| **Cursor** | Same, with *Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser.* as the browser line | *Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions.* |
+
+### Build defaults (Anamnesis Settings → Build)
+
+![Anamnesis Settings: Build section](exImages/screenshots/settings-build.png)
+
+- **Build with:** pick an agent or leave **Automatic**: the first available of Cursor, Claude Code, Codex in Cursor; Claude Code, GitHub Copilot, Codex in VS Code.
+- One group per agent available in this IDE, with its live model list (Cursor's own model catalog, your Copilot models, your Codex models).
+- **Default Prompt for BUILDING Project**, with **Reset to IDE default**.
+- VS Code and Cursor keep separate defaults. Click the **Model** or **Effort** chip in the AI Context toolbar to come here.
+
+### Resuming an interrupted build
+
+A TODO list is either plan front-matter (`todos:` with `id`, `content`, `status`) or Markdown checklists (`- [ ]`, `- [~]` in progress, `- [x]` done, `- [-]` cancelled). Progress updates change only those markers in that version, in place, without creating new versions. The AI Context header shows it (`TODO 3/8 completed (1 in progress)`). Press **Build** again after an interruption and the agent continues from the next open item.
+
+### Good to know
+
+- The first time you use the Claude Code or Codex terminal in a folder, the CLI may first ask you to finish setup or trust the folder. The prompt then goes to the clipboard, with a note to paste it once you've answered.
+- Cursor's model list and the Cursor, Claude Code and Codex hooks used here are internal to those tools and can change with their updates. When one is missing, the chat still opens and the prompt goes to the clipboard.
+
+## AI Context: versioned project briefs
+
+The **AI Context** view stores one Markdown brief per project name. It is what your agent loads when you ask it to fetch that project, and what **Build** and **Chat** use.
+
+- Each row shows the latest version and the brief's **input-token estimate** (`≈12.4k tokens`, OpenAI o200k_base tokenizer); hover for its share of 32k / 128k / 200k / 1M context windows.
+- Click a row to read it: Markdown with tables and **Mermaid diagrams**. Hover for **Copy**, **Edit** and **Delete**. **+** adds a new one; **Filter** narrows the list.
+
+### Versions and compare
+
+![Two versions rendered side by side](exImages/screenshots/compare-versions.png)
+
+Every change creates a **new version**, whether it comes from an agent (MCP), the IDE editor, the web portal or an upload of local data. Anamnesis Cloud keeps at least the newest **10** versions per project; local mode keeps 10.
+
+- Expand a record to list its versions (`v12 · 2 h ago · MCP merge · ≈12.4k`). Click one to read it.
+- **Compare versions…** opens VS Code's side-by-side **diff editor**. **Compare rendered** shows both versions rendered (tables, Mermaid) with synced scrolling; switch either side to another version, or **Swap**.
+- **Restore** copies an older version's text into a new latest version. Nothing is deleted.
+- **Editing** starts from the version you opened. If someone saved a newer one meanwhile, you can compare it with your text or save yours as a new version anyway.
+- Agents **merge** by default: sections they send replace the sections with the same heading, new headings are added, and everything else stays. They replace the whole text only when you ask them to.
+
+The same records, versions and compare views are on the Anamnesis web portal.
+
+## Knowledge graphs
+
+- **Create:** right-click a folder → **Anamnesis: Create Knowledge Graph**. Graphs are stored on Anamnesis Cloud (or locally when offline) and listed in **Knowledge Graphs**.
+- **Table view** (default): fast rendering and text filtering for large graphs.
+- **Graph view:** Cytoscape.js with force-directed, circle, grid, concentric or preset layouts.
+- **Node inspection:** label, kind, community, source file, line and neighbours; click through to the source at the right line.
+- Agents query graphs through MCP (`search_symbols`, `get_neighbors`, `impact_of_change`, `shortest_path`, …) before falling back to grep.
+
+See [Supported project types](#supported-project-types) for what each scan captures.
+
+## Project Prompts
+
+The **Project Prompts** view lists reusable prompts per knowledge-graph project.
+
+- **Add / Edit:** **Title**, **Original Prompt**, optional **Prompt Parameters** (values for placeholders such as brand, locale or constraints), and **Skip verification via AI Model** (store the prompt as written instead of generating an AI-improved version).
+- **View** renders the original prompt, the AI-generated prompt and the parameters as Markdown, each with **Copy**.
+
+## Credentials for AI
+
+The **Credentials for AI** view stores named key/value sets for agents (database URLs, API tokens, environment secrets). Ciphertext is saved on Anamnesis Cloud; values are decrypted only inside the extension.
+
+- **+** adds a set. Click an unlocked set to edit it; a locked set opens read-only with **Copy** on every field. Rows have **Copy name**, **Lock / Unlock** and **Delete** (hidden while locked).
+- Tag a set with one or more Anamnesis projects; agents prefer a set tagged with the current project.
+- Agents call `list_credential_sets` (names and metadata only) and `get_credentials(name)` (decrypted locally).
+
+## Sidebar and Account panel
+
+- **Account** (top of the sidebar): signed-in user, API key name, cloud or local status, this IDE's MCP gateway, and **MCP Tools & Skills**, a popup listing every tool the gateway serves and the installed skills.
+- Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**. Each has a **Filter** button (live text filter) and **Clear Filter**.
+
+## AI tools: MCP servers and skill
+
+**Install MCP & Skill** (in Settings) or **Anamnesis: Enable AI Tools (MCP + Skill)** registers two local MCP servers and the Anamnesis skill for the IDE you are in, and for Claude Code when it is installed:
+
+| IDE | MCP config | Skill |
+|---|---|---|
+| Cursor | `~/.cursor/mcp.json` | `~/.cursor/skills/anamnesis/SKILL.md` |
+| VS Code | User `mcp.json` (e.g. `~/Library/Application Support/Code/User/mcp.json` on macOS) | `~/.copilot/skills/anamnesis/SKILL.md` |
+| Claude Code | `~/.claude.json` | `~/.claude/skills/anamnesis/SKILL.md` |
+
+The configs hold only a local bearer token, never your Secret Key.
+
+**`anamnesis`** (graphs and AI Context):
+
+| Tool | What it does |
+|---|---|
+| `list_projects`, `graph_stats`, `search_symbols`, `get_node`, `get_neighbors`, `shortest_path`, `impact_of_change`, `god_nodes`, `query_graph` | Knowledge-graph queries |
+| `context-save(project, context, mode?, removeSections?, baseVersion?, changeSummary?)` / `save_project_context(key, …)` | Save a new version. Default `merge` merges sections by heading; `removeSections` deletes obsolete ones; `replace` rewrites the whole text, only when you ask for it |
+| `get_project_context(key, version?)` | Latest version, or an older one (`7`, or `-1` for the one before the latest) |
+| `list_project_context_versions(key)` | Versions with date, source, mode, tokens and change summary |
+| `get_project_context_versions(key, versions, format?)` | Read up to 5 versions at once (`full`, `diff` or `both`) |
+| `list_project_contexts` | All project names with latest version and token estimate |
+| `get_build_progress(key, version?)` | The TODO list with each item's status and the `next` item |
+| `update_build_progress(key, version?, updates)` | Set items `in_progress` / `completed` / `cancelled` (in place, no new version) |
+
+**`anamnesis-credentials`:** `list_credential_sets`, `get_credentials(name)`.
+
+The skill tells agents to read the latest version before saving, merge rather than overwrite, remove obsolete sections explicitly, and add **Mermaid diagrams** (architecture, sequences, data models, state machines) before saving. It recognises these requests:
+
+- *Create Anamnesis Context for the project : &lt;project path&gt; and store it against the project name = &lt;project name&gt;*
+- *Use Anamnesis to create AI Context for this conversation against the project name = &lt;project name&gt;*
+- *Use Anamnesis and store the Context Information of the project against the key = &lt;KeyName&gt;*
+- *Use Anamnesis and fetch the project context against the key = &lt;KeyName&gt;*
+
+### One MCP gateway per IDE
+
+Each IDE runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE always use that IDE's Anamnesis settings. Windows of the same IDE share it. Claude Code uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes over within about a second.
+
+### Status bar
+
+| Item | Green | Yellow | Red |
+|---|---|---|---|
+| **Anamnesis Cloud** | Connected | Local mode: no credentials or cloud unreachable | Cloud rejected the Client Id / Secret Key |
+| **MCP** | This IDE's MCP tools are running and answer from the cloud | Running, answering from the local store | Gateway not running |
+
+Hover for every service and which IDE serves it; click **MCP** for **Restart MCP Gateway**, **Check Cloud Connection** and **Install MCP & Skill**.
+
+## Companion extensions
+
+On first start Anamnesis installs the extensions it works with, if they are missing:
+
+| Extension | VS Code | Cursor | Why |
+|---|---|---|---|
+| [Mermaid Chart](https://marketplace.visualstudio.com/items?itemName=MermaidChart.vscode-mermaid-chart) | ✅ | ✅ | Renders Mermaid diagrams in AI Contexts |
+| [Integrated Browser MCP](https://marketplace.visualstudio.com/items?itemName=thimo.integrated-browser-mcp) | ✅ | | Lets agents test web UIs in VS Code's browser |
+| [Cursor Browser CLI](https://marketplace.visualstudio.com/items?itemName=bcharleson.cursor-browser-cli) | | ✅ | Lets agents test web UIs in Cursor's Browser Tab |
+
+Each is installed once per IDE; one you uninstall stays uninstalled. A failed install (for example offline) is retried on the next start. **Anamnesis: Install Companion Extensions** installs any that are missing.
 
 ## Local mode (offline / no credentials)
 
-Every feature also works without Anamnesis Cloud: when the Client Id / Secret Key are not set, when the cloud is unreachable (for example blocked by a VPN), or when the cloud rejects the credentials. The status bar (bottom right) shows **Anamnesis: Local** with the number of items waiting to upload; click it to re-check the connection.
+Every feature also works without Anamnesis Cloud: when no Client Id / Secret Key is set, when the cloud is unreachable (for example behind a VPN), or when it rejects the credentials. The status bar shows **Anamnesis: Local** with the number of items waiting to upload.
 
-| Feature | Stored locally in `~/.anamnesis/local/` |
-|---------|------------------------------------------|
-| Knowledge graphs | `graphs/<project>.json` — created by **Create Knowledge Graph** exactly as online |
-| Project Prompts | `prompts/<project>.json` — saved as written; the AI-improved prompt is generated by the cloud after upload |
-| Credentials for AI | `credentials.json` — encrypted (AES-256-GCM) with a machine key in `~/.anamnesis/local.key` (0600); decrypted only inside the extension / local MCP server |
-| AI Context | `ai-context.json` — one record per project name, as online; versions in `ai-context-versions/<id>.json` (newest 10) |
+| Feature | Stored in `~/.anamnesis/local/` |
+|---|---|
+| Knowledge graphs | `graphs/<project>.json` |
+| Project Prompts | `prompts/<project>.json` (the AI-improved prompt is generated after upload) |
+| Credentials for AI | `credentials.json`, encrypted (AES-256-GCM) with a machine key in `~/.anamnesis/local.key` (0600) |
+| AI Context | `ai-context.json`, with versions in `ai-context-versions/<id>.json` (newest 10) |
 
-The **anamnesis** and **anamnesis-credentials** MCP servers are served by the extension on `127.0.0.1` in both modes. Online, graph tools are relayed to Anamnesis Cloud; offline, they are answered by a local graph engine from the files above. Agents do not need to reconnect when the mode changes. Company-shared graphs are only available online.
+Both MCP servers keep working; agents don't need to reconnect when the mode changes. Company-shared graphs are online only.
 
-**Automatic upload.** When the cloud becomes reachable with valid credentials, local data uploads on its own (graphs → AI Context → prompts → credentials). Local AI Context versions upload oldest first and become cloud versions. If a graph, AI Context or credential set with the same name already exists in the cloud, you choose **Overwrite cloud** (for AI Context: **Add as new cloud versions**), **Keep both** (uploads as `<name> (local)`) or **Skip** (stays local and is asked again next time). Each item is deleted locally as soon as the server confirms it; the local key is deleted when no local credentials remain. Run **Anamnesis: Upload Local Data to Cloud** to start it manually.
+**Automatic upload:** when the cloud is reachable with valid credentials, local data uploads on its own (graphs → AI Context → prompts → credentials; local AI Context versions upload oldest first). On a name clash you choose **Overwrite cloud** (for AI Context: **Add as new cloud versions**), **Keep both** or **Skip**. Run **Anamnesis: Upload Local Data to Cloud** to start it yourself.
 
-The local key protects the store if the files are copied or leaked on their own. It does not protect against someone with access to your OS account.
+The local key protects the store if the files are copied on their own; it does not protect against someone with access to your OS account.
+
+## Configuration
+
+Most settings are edited in **Anamnesis Settings** (gear icon in the Knowledge Graphs view).
+
+| Setting | Default | Description |
+|---|---|---|
+| `anamnesis.serverUrl` | `https://apigateway.anamnesis.cloud` | API base URL (no trailing slash) |
+| `anamnesis.clientId` / `anamnesis.secretKey` | `""` | From Anamnesis Cloud → Settings → View Credentials. Empty = local mode |
+| `anamnesis.defaultTag` | `"default"` | Graph tag loaded when none is selected |
+| `anamnesis.excludeGlobs` | `[]` | Extra path prefixes to skip when scanning |
+| `anamnesis.respectGitignore` | `true` | Skip files matched by the project's root `.gitignore` |
+| `anamnesis.build.defaultHarness` | `auto` | Agent for Build and Chat: `auto`, `claude-code`, `cursor`, `copilot`, `codex` |
+| `anamnesis.build.claudeCode`, `.cursor`, `.copilot`, `.codex` | `{}` | Each agent's model, effort and mode (edit them in Settings → Build) |
+| `anamnesis.build.defaultPrompt` | `""` | Default Prompt for BUILDING Project; empty = the IDE default |
+| `anamnesis.build.terminalPasteDelayMs` | `2500` | Wait before typing the prompt into a terminal CLI (Claude Code, Codex) |
 
 ## Supported project types
 
-Anamnesis scans a workspace folder and produces **one unified graph** per project. Multiple extractors run in parallel; edges link code, config, build, and documentation layers together.
+Anamnesis scans a workspace folder into **one unified graph** per project. Extractors run in parallel, and edges link code, config, build and documentation layers.
 
-### Application & backend code
+### Application and backend code
 
 | Project type | Typical repos | What the graph captures |
-|--------------|---------------|-------------------------|
-| **Node / TypeScript / JavaScript** | SPAs, APIs, VS Code extensions, React/Vue apps | Classes, interfaces, functions, methods, imports, call relationships |
+|---|---|---|
+| **Node / TypeScript / JavaScript** | SPAs, APIs, VS Code extensions, React/Vue apps | Classes, interfaces, functions, methods, imports, calls |
 | **Java** | Spring, OSGi, AEM Sling Models, microservices | Classes, interfaces, methods, imports, method invocations |
-| **Maven (Java)** | Multi-module Java/Maven monorepos | Project coordinates, parent POM inheritance, modules, dependencies, plugins, properties, profiles — linked to `.java` source nodes |
-| **HTML (plain)** | Static sites, non-AEM templates | HTML tags, attributes, script blocks |
+| **Maven (Java)** | Multi-module Java/Maven monorepos | Coordinates, parent POM, modules, dependencies, plugins, properties, profiles, linked to `.java` nodes |
+| **HTML (plain)** | Static sites, non-AEM templates | Tags, attributes, script blocks |
 
-**Example:** A Spring Boot repo gets Java class/method graphs **and** Maven module + dependency graphs in the same project graph.
+A Spring Boot repo gets Java class/method graphs **and** Maven module and dependency graphs in the same project graph.
 
 ### Adobe Experience Manager (AEM)
 
 | Layer | File patterns | What the graph captures |
-|-------|---------------|-------------------------|
-| **HTL / Sightly** | `.html` under `apps/.../components/`, or any file with `data-sly-*` | AEM component path, Sling Model bindings (`data-sly-use`), HTL includes/calls, templates, resources |
-| **AEM Content XML** | `.content.xml` under component paths | Component metadata, `_cq_dialog` / design dialog, dialog tabs & fields, `fieldLabel` / `fieldDescription`, JCR property names, clientlibs, `sling:resourceSuperType` inheritance |
+|---|---|---|
+| **HTL / Sightly** | `.html` under `apps/.../components/`, or any file with `data-sly-*` | Component path, Sling Model bindings (`data-sly-use`), includes, templates, resources |
+| **AEM Content XML** | `.content.xml` under component paths | Component metadata, `_cq_dialog` / design dialog, tabs and fields, JCR property names, clientlibs, `sling:resourceSuperType` |
 | **Java (Sling Models)** | `core/src/.../*.java` | Model classes linked from HTL via `uses_model` |
 | **Maven** | `ui.apps/pom.xml`, root `pom.xml` | HTL validator plugins, Sling dependencies, module structure |
 
-**Example:** An AEM project like `adobexp` produces a graph connecting `header.html` → `HeaderModel` → `_cq_dialog` fields → `./headerTitle` → Maven modules — enabling AI to find components, dialogs, and models without blind grep.
+An AEM project produces a graph connecting `header.html` → `HeaderModel` → `_cq_dialog` fields → `./headerTitle` → Maven modules, so agents find components, dialogs and models without blind grep.
 
-### Infrastructure & DevOps
+### Infrastructure and DevOps
 
 | Project type | File patterns | What the graph captures |
-|--------------|---------------|-------------------------|
-| **Apache Web Server** | `.conf`, `.any` (vhosts, dispatcher farms) | VirtualHosts, domains, SSL certs, proxy targets, balancers, backends, credentials, modules |
+|---|---|---|
+| **Apache Web Server** | `.conf`, `.any` (vhosts, dispatcher farms) | VirtualHosts, domains, SSL certs, proxy targets, balancers, backends, modules |
 | **NGINX** | `.conf`, `.upstream.conf` | Server blocks, domains, upstreams, backends, locations, SSL, snippets |
-| **Bash** | `.sh`, `.bash`, shebang scripts | Functions, shell commands, env vars, deploy targets |
+| **Bash** | `.sh`, `.bash`, shebang scripts | Functions, commands, env vars, deploy targets |
 | **Jenkins** | `Jenkinsfile`, `Jenkinsfile.*`, `*.jenkinsfile` | Pipelines, stages, steps, environment, deploy servers, Git repos |
 
-Apache and NGINX configs are auto-detected by path (`sites-available`, `nginx`, `upstreams`, etc.) and directive syntax.
+Apache and NGINX configs are detected by path (`sites-available`, `nginx`, `upstreams`, …) and directive syntax.
 
 ### Architecture documentation
 
 | Project type | File patterns | What the graph captures |
-|--------------|---------------|-------------------------|
-| **Markdown architecture** | `.md` | Projects, modules, API routes, Mermaid flows, cross-project `uses` edges ([st-ck-architecture KG conventions](https://github.com/sharadtech/st-ck-architecture)) |
+|---|---|---|
+| **Markdown architecture** | `.md` | Projects, modules, API routes, Mermaid flows, cross-project `uses` edges |
 
-## Extractors reference
-
-When you run **Anamnesis: Create Knowledge Graph**, these extractors are applied automatically:
+### Extractors reference
 
 | Technology | File patterns | Graph entities |
-|------------|---------------|----------------|
+|---|---|---|
 | TypeScript / JavaScript | `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | classes, interfaces, functions, methods, imports, calls |
 | Java | `.java` | classes, interfaces, methods, imports, invocations |
 | Maven | `pom.xml`, `*.pom` | `maven_project`, modules, dependencies, plugins, properties, profiles |
@@ -107,182 +282,24 @@ When you run **Anamnesis: Create Knowledge Graph**, these extractors are applied
 | Bash | `.sh`, `.bash`, shebang scripts | functions, commands, env vars, deploy targets |
 | Jenkins Pipeline | `Jenkinsfile`, `*.jenkinsfile` | pipeline, stages, steps, environment |
 
-### Auto-detection notes
+- **Maven** is detected by the `pom.xml` filename or a Maven `<project>` / `modelVersion` in `.xml` files (not AEM `.content.xml`).
+- **HTL** is detected under `apps/.../components/` or by `data-sly-*` directives, and takes precedence over plain HTML.
+- **AEM `.content.xml`** is detected for JCR content under `jcr_root/apps/`.
 
-- **Maven** — Detected by `pom.xml` filename or Maven `<project>` / `modelVersion` in `.xml` files (not generic AEM `.content.xml`).
-- **HTL** — Detected when the path is under `apps/.../components/` or the file contains `data-sly-*` directives (takes precedence over plain HTML extraction).
-- **AEM `.content.xml`** — Detected for JCR content files under `jcr_root/apps/` (component definition, `_cq_dialog`, clientlibs, edit config).
-- **Plain HTML** — Used only when the file is not classified as HTL.
-
-### Recommended scan settings
-
-For Java/Maven/AEM repos, add build output folders to **`anamnesis.excludeGlobs`** to avoid duplicate nodes:
+For Java/Maven/AEM repos, add build output folders to `anamnesis.excludeGlobs` to avoid duplicate nodes:
 
 ```json
 "anamnesis.excludeGlobs": ["target/", "dist/", "node_modules/"]
 ```
 
-Default excludes already skip `dist/`, `build/`, `out/`, `.git/`, and `node_modules/`.
-
-## Project Prompts
-
-The **Project Prompts** view in the Anamnesis activity bar lists prompts stored for each knowledge-graph project.
-
-- Open a project row (or use **Anamnesis: View Prompts** on a folder) to load that project's prompt table.
-- **Add Prompt / Edit** dialog fields:
-  - **Title** and **Original Prompt** (required)
-  - **Prompt Parameters** — optional values for placeholders or variables in a generic prompt (for example brand, locale, or task constraints)
-  - **Skip verification via AI Model** — when checked, the original prompt is stored as-is (`ready`) and the server does **not** generate an AI-improved prompt
-- **Actions** on each row:
-  - **View** — markdown preview of Original Prompt, AI Generated Prompt, and Prompt Parameters, each with **Copy**
-  - **Edit** / **Delete**
-- Without skip-AI, create/update still queues AI improvement of the original prompt on the Anamnesis server.
-
-## Credentials for AI
-
-The **Credentials for AI** view stores named key/value sets for agents (database URLs, API tokens, environment secrets, and similar). Ciphertext is saved on Anamnesis Cloud; values are decrypted only inside the extension.
-
-- Toolbar **+** opens **Add Credentials**. Click an unlocked set to edit it. Click a locked set to open it read-only, with **Copy** on every field.
-- Each row has **Copy name**, **Lock** or **Unlock**, and **Delete**. Delete is hidden while the set is locked.
-- The editor has **Save**, **Cancel**, **Lock** / **Unlock**, and **Delete**. **Delete** stays disabled until the set is unlocked.
-- Each set has a name, one or more key/value pairs, and optional **Project tags**.
-- Tag a set with **multiple** Anamnesis projects so the same credentials apply across graphs. Older single-tag sets still load.
-- After **Install MCP & Skill**, the agent in the current IDE can call:
-  - `list_credential_sets` — names and metadata (no secret values)
-  - `get_credentials(name)` — decrypt a named set locally and return key/value pairs
-- Prefer a set whose project tags include the current graph when more than one match exists.
-
-## AI Context
-
-The **AI Context** view stores one Markdown brief per project name. The text lives on Anamnesis Cloud and is what an agent loads when you ask it to fetch that project.
-
-- Each row shows the **input-token estimate** of the brief (`≈12.4k tokens`, OpenAI o200k_base tokenizer; other models count differently) and its latest version (`v12`). Hover for the exact count and its share of 32k / 128k / 200k / 1M context windows.
-- Toolbar **+** opens **New AI Context**. **Refresh** reloads the list. **Filter** narrows the list by project name.
-- The form has **Project name**, an **AI Context** text area, an optional **Change summary**, **Save**, and **Cancel**.
-- Click a saved row to open it **read-only**. The body is rendered as Markdown, including tables. Mermaid fences are drawn when a Mermaid Markdown extension is installed; otherwise they stay as code.
-- Hover a row for **Copy**, **Edit** and **Delete**. Right-click for **Compare AI Context Versions…**, **Compare with Previous Version**, **Compare Rendered Side by Side…** and **Show AI Context History**.
-
-### Versions
-
-Every change of the text is saved as a **new version**, whether it comes from an MCP tool, the IDE editor, the web portal or an upload of local data. Anamnesis Cloud keeps at least the newest **10** versions per project (more when the server's `ANAMNESIS_AI_CONTEXT_KEEP_VERSIONS` is higher); local mode keeps 10.
-
-- Expand a record to list its versions (`v12 · 2 h ago · MCP merge · ≈12.4k`). Click a version to read it.
-- **Compare** opens VS Code's side-by-side **diff editor** for two versions. **Compare Rendered Side by Side** shows both rendered (tables, Mermaid) with synced scrolling, and lets you switch either side to another version.
-- **Restore as New Version** copies an older version's text into a new latest version. Nothing is deleted.
-- **Editing** is based on the version you opened. If someone saved a newer version meanwhile, you can **Compare** it with your text or **Save as new version** anyway.
-
-### Build with AI
-
-Open an AI Context (or a version of it) and press **Build** (the rocket icon), or right-click a record or version → **Build with AI…**. A small popup shows which agent and settings will be used, asks for the **Project Workspace** (type a path or **Browse…** to any folder; remembered per project), and **START** opens the new chat.
-
-The preview's toolbar shows the default **Model** and **Effort** (click either to change them). **Chat** opens the same agent with a new chat that only loads that AI Context version through Anamnesis MCP, followed by a line to test in the IDE's own browser: *"Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser. Ask before destructive or irreversible actions."* in Cursor, and *"Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions."* in VS Code. Chat doesn't ask for a folder: it uses the project's last Project Workspace.
-
-The defaults are set once in **Anamnesis Settings → Build** (the popup's **Change defaults** link opens it). Only the agents available in the current IDE are offered, with their live model lists. VS Code and Cursor keep separate defaults.
-
-| Harness | Where | What is applied | How it opens |
-|---|---|---|---|
-| **Claude Code** | Cursor, VS Code | Model, effort (low … max), start mode (plan, accept edits, auto), **Ultracode** | **Terminal** (default): the Claude Code CLI starts with those settings and the prompt is typed into its input box. **Chat panel**: a new Claude Code session with the prompt typed in; choose model and effort in the panel. |
-| **Cursor** | Cursor | Mode (Agent / Plan / Ask), model and that model's own **Context**, **Effort** and **Fast** settings | A new Cursor chat with the prompt typed in. Cursor first asks "Create chat with prompt". The model you pick also becomes Cursor's default for new chats. |
-| **GitHub Copilot** | VS Code | Mode, model, effort | A new Copilot chat with the prompt typed in. An effort is applied through a user-level custom agent **Anamnesis Build** (in your VS Code user prompts folder). |
-| **Codex** | VS Code (and Cursor when installed) | Model and that model's reasoning efforts | **Terminal**: the Codex CLI starts with those settings, with the Anamnesis MCP server added for that session only (your Codex config is not changed), and the prompt is typed in. |
-
-- **Build with:** Automatic picks the first available agent: Cursor, Claude Code, Codex in Cursor; Claude Code, GitHub Copilot, Codex in VS Code.
-- The prompt tells the agent to load that exact AI Context version through the Anamnesis MCP tools and build it in the Project Workspace, followed by the **Default Prompt for BUILDING Project**. Its IDE default is: *"Implement everything it describes, following its architecture, conventions and constraints. Start with a short plan, then build and test it step by step. Use Integrated Browser MCP Tool to test within VS Code Integrated browser. Ask before destructive or irreversible actions."* In Cursor the browser line is *"Use Cursor Browser CLI MCP Tool to test within Cursor Integrated browser."* Change it in Settings, or **Reset to IDE default**.
-- **Resuming an interrupted build:** when the AI Context has a TODO list (plan front-matter `todos:` or `- [ ]` checklists), the prompt asks the agent to call `get_build_progress` first and continue from the first item that isn't completed, and to mark each item `in_progress` / `completed` with `update_build_progress` as it goes. These updates change only the status markers of that version, in place, without creating new versions. Start Build again after an interruption and the agent picks up where it stopped. The AI Context panel shows the progress ("TODO 5/12 completed").
-- Nothing is sent: you review the prompt and press Enter / Send yourself.
-- If a CLI first shows a setup or "trust this folder" screen (the first time you use the Claude Code or Codex terminal in a folder), the prompt goes to the clipboard instead, with a note to paste it once you've answered.
-- Cursor's model list and the Cursor, Claude Code and Codex hooks used here are internal to those tools and may change with their updates. When one is missing, Build opens the chat and puts the prompt on the clipboard.
-- Settings (edit them in **Anamnesis Settings → Build**): `anamnesis.build.defaultHarness`, `anamnesis.build.claudeCode`, `anamnesis.build.cursor`, `anamnesis.build.copilot`, `anamnesis.build.codex`, `anamnesis.build.defaultPrompt`; and `anamnesis.build.terminalPasteDelayMs` (wait before typing into a terminal CLI, default 2500 ms). Choices from the earlier Build page and `anamnesis.build.defaultInstructions` are moved into these once.
-
-### Companion extensions
-
-On first start Anamnesis installs, without asking, the extensions it works with that are missing:
-
-| Extension | VS Code | Cursor | Why |
-|---|---|---|---|
-| [Mermaid Chart](https://marketplace.visualstudio.com/items?itemName=MermaidChart.vscode-mermaid-chart) (`mermaidchart.vscode-mermaid-chart`) | ✅ | ✅ | Renders Mermaid diagrams in AI Contexts |
-| [Integrated Browser MCP](https://marketplace.visualstudio.com/items?itemName=thimo.integrated-browser-mcp) (`thimo.integrated-browser-mcp`) | ✅ | | Lets the agent test web UIs in VS Code's browser |
-| [Cursor Browser CLI](https://marketplace.visualstudio.com/items?itemName=bcharleson.cursor-browser-cli) (`bcharleson.cursor-browser-cli`) | | ✅ | Lets the agent test web UIs in Cursor's Browser Tab |
-
-Each is installed once per IDE: one you uninstall later stays uninstalled. A failed install (for example offline) is retried on the next start. **Anamnesis: Install Companion Extensions** installs any that are missing and reports the result. They are not declared as extension dependencies because Integrated Browser MCP is not on Open VSX, the marketplace Cursor uses.
-
-After **Install MCP & Skill**, the **anamnesis** MCP server exposes:
-
-| Tool | What it does |
-|------|----------------|
-| `context-save(project, context, mode?, removeSections?, baseVersion?, changeSummary?)` | Saves a new version. Default `mode: "merge"` merges the sent sections into the latest version by Markdown heading (same heading = replaced, new heading = added, others kept); `removeSections` deletes obsolete sections. `mode: "replace"` rewrites the whole text, only when the user explicitly asks |
-| `save_project_context(key, context, ...)` | Same save as `context-save`, with the project name passed as `key` |
-| `get_project_context(key, version?)` | The latest version by default; `version` reads an older one (`7`, or `-1` for the one before the latest) |
-| `list_project_context_versions(key)` | Version list with date, source, mode, tokens and change summary |
-| `get_project_context_versions(key, versions, format?)` | Reads up to 5 versions at once (`full`, `diff` or `both`) to compare them |
-| `list_project_contexts` | Lists project names with latest version, token estimate and a short preview |
-| `get_build_progress(key, version?)` | The AI Context's TODO list with each item's status and the `next` item to work on |
-| `update_build_progress(key, version?, updates)` | Sets TODO items to `in_progress` / `completed` / `cancelled` while building (status markers only, in place, no new version) |
-
-The skill tells agents to read the latest version before saving, to merge rather than overwrite, to remove obsolete sections explicitly, and to add **Mermaid diagrams** (architecture flowcharts, sequence diagrams, data models, state diagrams) wherever they apply before saving.
-
-The installed skill treats these sentences as that workflow:
-
-- **Create Anamnesis Context for the project : \<project path\> and store it against the project name = \<project name\>** — read that path (graph first, then the files) and call `context-save`
-- **Use Anamnesis to create AI Context for this conversation against the project name = \<project name\>** — save the current conversation brief
-- **Use Anamnesis and store the Context Information of the project against the key = \<KeyName\>** — same save, using the key as the project name
-- **Use Anamnesis and fetch the project context against the key = \<KeyName\>** — call `get_project_context` and use the returned text as the working brief (an older version only when the prompt asks for one)
-
-**Install MCP & Skill** detects the running IDE and writes only that IDE’s files:
-
-| IDE | MCP config | Skill |
-|-----|------------|--------|
-| Cursor | `~/.cursor/mcp.json` | `~/.cursor/skills/anamnesis/SKILL.md` |
-| Visual Studio Code | User `mcp.json` (for example `~/Library/Application Support/Code/User/mcp.json` on macOS) | `~/.copilot/skills/anamnesis/SKILL.md` |
-
-The settings page shows the detected IDE and those two paths before you install.
-
-Claude Code (`~/.claude.json`, `~/.claude/skills/anamnesis/SKILL.md`) is written too when it is present.
-
-### One MCP gateway per IDE
-
-Each IDE app runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE are always answered with that IDE's Anamnesis settings and connection. Windows of the same IDE share one gateway. Claude Code reads one user-wide config, so it uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes the port over within about a second. All gateways share one bearer token in `~/.anamnesis/credentials-mcp.json` (0600).
-
-Credential tool results include `servedBy` (`ide`, `mode`). When a gateway is in local mode and a set is not stored on this machine, `get_credentials` says so instead of only reporting that the set does not exist.
-
-### Status bar
-
-Two items at the bottom right of each IDE:
-
-| Item | Green | Yellow | Red |
-|------|-------|--------|-----|
-| **Anamnesis Cloud** | Connected to Anamnesis Cloud | Local mode: no credentials or cloud unreachable | Cloud rejected the Client Id / Secret Key |
-| **MCP** | This IDE's MCP tools are running and answer from the cloud | Running, but answering from the local store | Gateway not running |
-
-Hover either item for a table of every service (cloud connection, sidebar data, `anamnesis`, `anamnesis-credentials`, Claude Code's shared gateway), whether it is served by the cloud or locally, and which IDE window serves it. Click **MCP** for the same list plus **Restart MCP Gateway**, **Check Cloud Connection** and **Install MCP & Skill**.
-
-## Quick start
-
-1. Install the extension and open **Anamnesis** in the activity bar.
-2. Configure **Anamnesis Settings** (Server URL, Client Id, Secret Key from [Anamnesis Cloud](https://www.anamnesis.cloud)). Use **Install MCP & Skill** so the current IDE (Cursor or VS Code) gets the graph MCP server and Anamnesis skill.
-3. Right-click a project folder in the Explorer → **Anamnesis: Create Knowledge Graph**.
-4. Open the project from the **Knowledge Graphs** tree to explore the graph.
-5. Use **Project Prompts** to add reusable prompts (with parameters, or skip AI generation).
-6. Use **Credentials for AI** to store encrypted secrets tagged to one or more projects.
-7. Use **AI Context** to save a Markdown brief for a project, or ask chat to create one with `context-save` after **Install MCP & Skill**.
-8. Optional: if you skipped the Settings button, run **Anamnesis: Enable AI Tools (MCP + Skill)** from the command palette. The same installer detects Cursor vs VS Code and writes the matching MCP config and skill files.
-
-## Configuration
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `anamnesis.serverUrl` | `https://apigateway.anamnesis.cloud` | API base URL (no trailing slash) |
-| `anamnesis.clientId` | `""` | Client Id from Anamnesis Settings → View Credentials |
-| `anamnesis.secretKey` | `""` | Secret Key from Anamnesis Settings → View Credentials |
-| `anamnesis.defaultTag` | `"default"` | Default graph tag when none is selected |
-| `anamnesis.excludeGlobs` | `[]` | Extra path prefixes to skip during graph generation |
+`dist/`, `build/`, `out/`, `.git/` and `node_modules/` are always skipped.
 
 ## Anamnesis Cloud
 
-Graphs are stored on Anamnesis Cloud. Create an account at [anamnesis.cloud](https://www.anamnesis.cloud), configure credentials in the extension, and upload graphs directly from VS Code.
+Create an account at [anamnesis.cloud](https://www.anamnesis.cloud) to keep graphs, AI Context versions, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
 
 ## License
 
 MIT
 
-Icons in the AI Context preview are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Icons in the AI Context preview are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Screenshots show sample data.
