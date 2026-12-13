@@ -240,7 +240,7 @@ export class AiContextComparePanel {
       "anamnesisAiContextCompare",
       `${projectName}: v${left} ↔ v${right}`,
       vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true }
+      { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true }
     );
     AiContextComparePanel.current = new AiContextComparePanel(panel, id, projectName, left, right, onRestored);
     AiContextComparePanel.current.render();

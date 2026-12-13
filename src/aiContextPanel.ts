@@ -8,14 +8,18 @@ import {
   updateAiContext,
 } from "./api";
 import { tokenLabel } from "./contextTokens";
-import { parseTodos, summarizeTodos } from "./contextTodos";
+import { createHash } from "crypto";
+import { parseTodos, summarizeTodos, type TodoSummary } from "./contextTodos";
 import {
   MARKDOWN_TASKS_CSS,
   MARKDOWN_TASKS_JS,
   SECTION_TOGGLE_HTML,
   TASK_LINE_RE,
   planCardHtml,
+  refreshIntervalMs,
   sectionChipHtml,
+  shouldAutoRefresh,
+  structureKey,
   splitFrontMatter,
   statusOfBox,
   taskItemHtml,
@@ -55,6 +59,15 @@ export class AiContextPanel {
   private _shown = 0;
   /** Open the BUILD popup once the view is loaded (Build with AI… on a tree row). */
   private _buildOnLoad = false;
+  /** Live plan progress: poll timer, what is shown (hashes, TODO summary), Build watch window. */
+  private _timer: NodeJS.Timeout | undefined;
+  private _hash = "";
+  private _structure = "";
+  private _summary: TodoSummary = summarizeTodos([]);
+  private _watchUntil = 0;
+  private _refreshing = false;
+  private _followLatest = true;
+  private _versioned = false;
 
   private constructor(panel: vscode.WebviewPanel, recordId: string | undefined, mode: AiContextPanelMode) {
     this._panel = panel;
@@ -64,12 +77,22 @@ export class AiContextPanel {
     vscode.workspace.onDidChangeConfiguration(
       (e) => {
         if (this._mode === "view" && e.affectsConfiguration("anamnesis.build")) void this._postDefaults();
+        if (e.affectsConfiguration("anamnesis.aiContext.autoRefreshSeconds")) this._schedule();
       },
       null,
       this._disposables
     );
     this._panel.webview.onDidReceiveMessage(
       (msg) => this._onMessage(msg),
+      null,
+      this._disposables
+    );
+    // Poll only while the preview is visible; refresh at once when it comes back.
+    this._panel.onDidChangeViewState(
+      () => {
+        if (this._panel.visible && this._timer === undefined && this._mode === "view") void this._refresh(false);
+        this._schedule();
+      },
       null,
       this._disposables
     );
@@ -87,6 +110,7 @@ export class AiContextPanel {
       ? vscode.ViewColumn.Two
       : vscode.ViewColumn.One;
     if (AiContextPanel.current) {
+      if (AiContextPanel.current._recordId !== recordId) AiContextPanel.current._watchUntil = 0;
       AiContextPanel.current._recordId = recordId;
       AiContextPanel.current._mode = mode;
       AiContextPanel.current._onSaved = onSaved;
@@ -101,7 +125,8 @@ export class AiContextPanel {
       "anamnesisAiContext",
       mode === "view" ? "AI Context" : recordId ? "Edit AI Context" : "New AI Context",
       column,
-      { enableScripts: true, retainContextWhenHidden: true }
+      // enableFindWidget: Cmd/Ctrl+F (and the Search button) open the IDE's find bar over the page.
+      { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true }
     );
     AiContextPanel.current = new AiContextPanel(panel, recordId, mode);
     AiContextPanel.current._onSaved = onSaved;
@@ -152,6 +177,80 @@ export class AiContextPanel {
     }
   }
 
+  /** Remembers what is shown, to detect changes (text hash) and status-only changes (structure hash). */
+  private _remember(context: string): void {
+    this._hash = sha1(context);
+    this._structure = sha1(structureKey(context));
+    this._summary = summarizeTodos(parseTodos(context));
+  }
+
+  /**
+   * Re-reads the shown version. Nothing changes on screen unless the text changed. When only task statuses
+   * changed (same structure), the page patches the task rows, chips and card instead of re-rendering.
+   */
+  private async _refresh(manual: boolean): Promise<void> {
+    if (this._mode !== "view" || !this._recordId || this._refreshing) return;
+    this._refreshing = true;
+    try {
+      const row = await fetchAiContext(this._recordId);
+      const latest = Number(row.version) || 0;
+      const shown = this._shown || latest;
+      let context = row.context || "";
+      let tokens = row.tokens;
+      let info = row.updatedAt ? `updated ${relativeTime(row.updatedAt)}` : "";
+      if (shown !== latest && this._versioned) {
+        const v = await fetchAiContextVersion(this._recordId, shown);
+        context = v.context;
+        tokens = v.tokens;
+        info = [v.createdAt ? `saved ${relativeTime(v.createdAt)}` : "", v.changeSummary].filter(Boolean).join(" · ");
+      }
+      this._latest = latest;
+      const changed = sha1(context) !== this._hash;
+      if (changed) {
+        const patch = sha1(structureKey(context)) === this._structure;
+        this._remember(context);
+        const rendered = renderMarkdown(context);
+        this._panel.webview.postMessage({
+          type: "update",
+          html: rendered.html,
+          meta: viewMeta(shown, latest, tokens, context, info),
+          patch,
+          mermaid: rendered.hasMermaid && mermaidExtensionInstalled(),
+        });
+        this._onSaved?.(); // sidebar row: TODO counts / tokens
+      }
+      this._panel.webview.postMessage({
+        type: "live",
+        checkedAt: Date.now(),
+        changed,
+        manual,
+        newer: this._followLatest && latest > shown ? latest : 0,
+      });
+    } catch (err) {
+      this._panel.webview.postMessage({ type: "live", manual, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      this._refreshing = false;
+    }
+  }
+
+  /** Starts or stops polling (visible panel, plan in progress, setting anamnesis.aiContext.autoRefreshSeconds). */
+  private _schedule(): void {
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = undefined;
+    }
+    const ms = refreshIntervalMs(vscode.workspace.getConfiguration("anamnesis.aiContext").get<number>("autoRefreshSeconds"));
+    const on =
+      this._mode === "view" &&
+      !!this._recordId &&
+      shouldAutoRefresh({ visible: this._panel.visible, intervalSeconds: ms / 1000, summary: this._summary, watchUntil: this._watchUntil, now: Date.now() });
+    void this._panel.webview.postMessage({ type: "liveState", on, seconds: ms / 1000 });
+    if (!on) return;
+    this._timer = setTimeout(() => {
+      void this._refresh(false).finally(() => this._schedule());
+    }, ms);
+  }
+
   private async _load(): Promise<void> {
     if (this._mode === "edit" && !this._recordId) {
       this._panel.title = "New AI Context";
@@ -182,19 +281,16 @@ export class AiContextPanel {
           info = [v.createdAt ? `saved ${relativeTime(v.createdAt)}` : "", v.changeSummary].filter(Boolean).join(" · ");
         }
         this._shown = shown;
+        // Opened on the latest version: a newer one saved later is offered, not switched to under the reader.
+        this._followLatest = shown === latest;
+        this._versioned = versioned;
+        this._remember(context);
         this._panel.title = shown && shown !== latest ? `${projectName} v${shown}` : projectName || "AI Context";
         const rendered = renderMarkdown(context);
         this._panel.webview.postMessage({
           type: "view",
           projectName,
-          meta: [
-            shown ? `v${shown}${shown === latest ? " (latest)" : ` · latest is v${latest}`}` : "",
-            tokenLabel(tokens),
-            todoLabel(context),
-            info,
-          ]
-            .filter(Boolean)
-            .join(" · "),
+          meta: viewMeta(shown, latest, tokens, context, info),
           versioned,
           isLatest: shown === latest,
           version: shown,
@@ -203,6 +299,7 @@ export class AiContextPanel {
           mermaidSkipped: rendered.hasMermaid && !mermaidExtensionInstalled(),
         });
         void this._postDefaults();
+        this._schedule();
         if (this._buildOnLoad) {
           this._buildOnLoad = false;
           await this._openBuild();
@@ -252,6 +349,18 @@ export class AiContextPanel {
           }
           return;
         }
+        case "refresh":
+          await this._refresh(true);
+          this._schedule();
+          return;
+        case "showLatest":
+          this._version = undefined;
+          await this._load();
+          return;
+        case "find":
+          // The page's find bar (enableFindWidget); the preview is the active editor after its button click.
+          await vscode.commands.executeCommand("editor.action.webvieweditor.showFind");
+          return;
         case "buildDefaults":
           await vscode.commands.executeCommand("anamnesis.openSettings", "build");
           return;
@@ -269,6 +378,9 @@ export class AiContextPanel {
           try {
             const result = await startBuild(ext, t, String(msg.folder ?? ""));
             this._panel.webview.postMessage({ type: "buildStatus", done: true });
+            // The agent records progress in this plan: watch it for an hour even before an item starts.
+            this._watchUntil = Date.now() + 60 * 60_000;
+            this._schedule();
             void vscode.window.showInformationMessage(`Anamnesis: ${result.message}`);
           } catch (err) {
             this._panel.webview.postMessage({ type: "buildStatus", error: true, detail: err instanceof Error ? err.message : String(err) });
@@ -462,6 +574,14 @@ export class AiContextPanel {
     .dlg .dstatus { font-size: 12px; margin-left: 4px; }
     .dlg .dstatus.err { color: var(--vscode-errorForeground); }
     ${MARKDOWN_TASKS_CSS}
+    .live { color: var(--vscode-descriptionForeground); }
+    .live.on { color: var(--vscode-charts-green, #2ea043); }
+    .newer { margin: -6px 0 12px; padding: 6px 10px; border-radius: 4px; font-size: 12px;
+      background: var(--vscode-editorInfo-background, rgba(0,120,212,0.12)); border: 1px solid var(--vscode-editorInfo-border, rgba(0,120,212,0.35)); }
+    .newer[hidden] { display: none; }
+    .newer a { color: var(--vscode-textLink-foreground); margin-left: 4px; }
+    button.icon.spinning svg { animation: anm-spin 0.9s linear infinite; }
+    @keyframes anm-spin { to { transform: rotate(360deg); } }
   </style>
   ${mermaidScript}
 </head>
@@ -478,6 +598,8 @@ export class AiContextPanel {
 
   public dispose(): void {
     AiContextPanel.current = undefined;
+    if (this._timer) clearTimeout(this._timer);
+    this._timer = undefined;
     this._panel.dispose();
     while (this._disposables.length) {
       const d = this._disposables.pop();
@@ -489,13 +611,16 @@ export class AiContextPanel {
 function viewBody(): string {
   return `<h1 id="title"></h1>
     <div class="metaRow">
-      <span id="meta" class="sub"></span>
+      <span id="meta" class="sub"></span><span id="live" class="live" aria-live="polite"></span>
     </div>
+    <div id="newerBar" class="newer" hidden><span id="newerText"></span><a id="showLatest" href="#">Show it</a></div>
     <div class="toolbar" role="toolbar" aria-label="AI Context actions">
       ${iconButton("editBtn", "edit", "Edit", true)}
       ${iconButton("historyBtn", "history", "Compare versions…", true)}
       ${iconButton("compareBtn", "compare", "Compare rendered with the previous version", true)}
       ${iconButton("restoreBtn", "restore", "Restore this version (saves its text as the new latest version)", true)}
+      ${iconButton("findBtn", "search", "Find in this AI Context (Cmd+F / Ctrl+F)", false)}
+      ${iconButton("refreshBtn", "refresh", "Refresh: re-read this AI Context (plan progress)", false)}
       <span class="spacer"></span>
       <span class="chip" id="modelChip" role="button" tabindex="0" hidden title="Default AI model for Build and Chat. Click to change (Anamnesis Settings → Build).">${ICONS.sparkle}<span class="k">Model</span><b id="modelName"></b></span>
       <span class="chip" id="effortChip" role="button" tabindex="0" hidden title="Default effort for Build and Chat. Click to change (Anamnesis Settings → Build).">${ICONS.settings}<span class="k">Effort</span><b id="effortName"></b></span>
@@ -570,7 +695,86 @@ function viewScript(mermaid: boolean): string {
       document.getElementById("historyBtn").addEventListener("click", () => cmd("history"));
       document.getElementById("compareBtn").addEventListener("click", () => cmd("compare"));
       document.getElementById("restoreBtn").addEventListener("click", () => cmd("restore"));
+      document.getElementById("findBtn").addEventListener("click", () => { showAllTasks(); cmd("find"); });
+      const refreshBtn = document.getElementById("refreshBtn");
+      refreshBtn.addEventListener("click", () => {
+        refreshBtn.classList.add("spinning");
+        refreshBtn.disabled = true;
+        cmd("refresh");
+      });
+      let liveOn = false, liveSeconds = 0, checkedAt = 0, liveNote = "";
+      function paintLive() {
+        const el = $("live");
+        let text = liveNote;
+        if (!text && liveOn) {
+          const ago = checkedAt ? Math.round((Date.now() - checkedAt) / 1000) : -1;
+          text = "Live" + (ago < 0 ? "" : ago < 5 ? " · checked just now" : " · checked " + ago + " s ago");
+        }
+        el.textContent = text ? " · " + text : "";
+        el.className = "live" + (liveOn && !liveNote ? " on" : "");
+        el.title = liveOn ? "Plan progress refreshes every " + liveSeconds + " s while this preview is visible and the plan is in progress (setting anamnesis.aiContext.autoRefreshSeconds)." : "";
+      }
+      setInterval(paintLive, 5000);
+      function drawMermaid(msg) {
+        ${runMermaid}
+      }
+      /** Status-only change: patch task rows, section chips and the plan card (diagrams stay as they are). */
+      function patchTasks(tmp) {
+        const oldRows = md.querySelectorAll("li.task"), newRows = tmp.querySelectorAll("li.task");
+        const oldSec = md.querySelectorAll(".sec"), newSec = tmp.querySelectorAll(".sec");
+        const oldCard = md.querySelector(".plan-card"), newCard = tmp.querySelector(".plan-card");
+        if (oldRows.length !== newRows.length || oldSec.length !== newSec.length || !oldCard !== !newCard) return false;
+        oldRows.forEach((o, i) => {
+          const n = newRows[i];
+          if (o.className === n.className && o.innerHTML === n.innerHTML) return;
+          const changedStatus = o.className.replace(" next", "") !== n.className.replace(" next", "");
+          o.className = n.className;
+          o.innerHTML = n.innerHTML;
+          if (changedStatus) {
+            o.classList.add("flash");
+            setTimeout(() => o.classList.remove("flash"), 1700);
+          }
+        });
+        oldSec.forEach((o, i) => {
+          for (const sel of [".sec-chip", ".sec-bar"]) {
+            const a = o.querySelector(sel), b = newSec[i].querySelector(sel);
+            if (a && b) a.outerHTML = b.outerHTML;
+          }
+        });
+        if (oldCard && newCard) {
+          for (const sel of [".plan-count", ".plan-bar"]) {
+            const a = oldCard.querySelector(sel), b = newCard.querySelector(sel);
+            if (a && b) a.outerHTML = b.outerHTML;
+          }
+        }
+        return true;
+      }
+      const titleOf = (h) => { const s = h.querySelector(":scope > span:not(.sec-chip):not(.sec-bar)"); return s ? s.textContent : h.textContent; };
+      function applyUpdate(msg) {
+        if (msg.meta) meta.textContent = msg.meta;
+        const filter = md.getAttribute("data-filter") || "all";
+        const tmp = document.createElement("div");
+        tmp.innerHTML = msg.html || "";
+        if (!(msg.patch && patchTasks(tmp))) {
+          // Full re-render, keeping the reader's place: scroll, filter, collapsed sections.
+          const scroller = document.scrollingElement || document.documentElement;
+          const top = scroller.scrollTop;
+          const collapsed = Array.from(md.querySelectorAll(".sec.collapsed")).map(titleOf);
+          md.innerHTML = msg.html || "";
+          md.querySelectorAll(".sec").forEach((h) => {
+            if (collapsed.includes(titleOf(h))) {
+              const t = h.querySelector(".sec-toggle");
+              if (t) t.click();
+            }
+          });
+          drawMermaid(msg);
+          scroller.scrollTop = top;
+        }
+        md.setAttribute("data-filter", filter);
+        md.querySelectorAll(".tf").forEach((b) => b.classList.toggle("on", b.getAttribute("data-filter") === filter));
+      }
       const $ = (id) => document.getElementById(id);
+      $("showLatest").addEventListener("click", (e) => { e.preventDefault(); cmd("showLatest"); });
       $("chatBtn").addEventListener("click", () => { $("chatBtn").disabled = true; cmd("chat"); });
       for (const id of ["modelChip", "effortChip"]) {
         $(id).addEventListener("click", () => cmd("buildDefaults"));
@@ -636,7 +840,34 @@ function viewScript(mermaid: boolean): string {
           if (dlg.hidden) dlg.hidden = false;
           return;
         }
+        if (msg.type === "liveState") {
+          liveOn = !!msg.on;
+          liveSeconds = msg.seconds || 0;
+          paintLive();
+          return;
+        }
+        if (msg.type === "live") {
+          refreshBtn.classList.remove("spinning");
+          refreshBtn.disabled = false;
+          if (msg.error) {
+            liveNote = "Could not refresh: " + msg.error;
+          } else {
+            checkedAt = msg.checkedAt || Date.now();
+            liveNote = msg.manual && !liveOn ? (msg.changed ? "Refreshed just now" : "No changes") : "";
+          }
+          if (msg.newer) {
+            $("newerText").textContent = "v" + msg.newer + " is available. ";
+            $("newerBar").hidden = false;
+          }
+          paintLive();
+          return;
+        }
+        if (msg.type === "update") {
+          applyUpdate(msg);
+          return;
+        }
         if (msg.type !== "view") return;
+        $("newerBar").hidden = true;
         version = msg.version || 0;
         title.textContent = msg.projectName || "";
         meta.textContent = msg.meta || "";
@@ -648,7 +879,7 @@ function viewScript(mermaid: boolean): string {
         note.textContent = msg.mermaidSkipped
           ? "Mermaid diagrams are shown as code. Install a Mermaid markdown extension to render them."
           : "";
-        ${runMermaid}
+        drawMermaid(msg);
       });
     })();`;
 }
@@ -698,6 +929,20 @@ function editScript(): string {
         }
       });
     })();`;
+}
+
+const sha1 = (s: string) => createHash("sha1").update(s).digest("hex");
+
+/** Header line: version, tokens, TODO progress, saved / updated. */
+function viewMeta(shown: number, latest: number, tokens: number | undefined, context: string, info: string): string {
+  return [
+    shown ? `v${shown}${shown === latest ? " (latest)" : ` · latest is v${latest}`}` : "",
+    tokenLabel(tokens),
+    todoLabel(context),
+    info,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** "TODO 5/12 completed" for an AI Context with a TODO list (build progress), else "". */

@@ -19,6 +19,11 @@ module.exports = {
     getConfiguration: () => ({ get: (k) => cfg[k] }),
     onDidChangeConfiguration: () => ({ dispose() {} }),
   },
-  window: {},
+  window: {
+    createInputBox: () => (globalThis.__anamnesisInputBox?.() ?? { show() {}, hide() {}, dispose() {}, onDidChangeValue() {}, onDidAccept() {}, onDidHide() {} }),
+  },
+  commands: {
+    executeCommand: (...args) => (globalThis.__anamnesisExec ? globalThis.__anamnesisExec(...args) : Promise.resolve(undefined)),
+  },
   env: { appName: "Visual Studio Code", uriScheme: "vscode", appRoot: "/Applications/Visual Studio Code.app" },
 };

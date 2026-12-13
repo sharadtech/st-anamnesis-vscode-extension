@@ -133,6 +133,52 @@ export function planCardHtml(
   return `<section class="plan-card" aria-label="Plan">${head}${overview}${bar}${list}${raw}</section>`;
 }
 
+/**
+ * Whether the preview should poll for plan progress: the panel is visible, auto-refresh is on, and the plan
+ * is being built (an item in progress, or some done and some still pending), or Build / START was pressed
+ * from this panel recently (`watchUntil`; the agent may not have started an item yet).
+ */
+export function shouldAutoRefresh(o: {
+  visible: boolean;
+  intervalSeconds: number;
+  summary: Pick<TodoSummary, "total" | "completed" | "inProgress" | "pending">;
+  watchUntil: number;
+  now: number;
+}): boolean {
+  if (!o.visible || !(o.intervalSeconds > 0)) return false;
+  const s = o.summary;
+  const open = s.pending + s.inProgress;
+  if (s.total > 0 && open === 0) return false; // every item completed or cancelled
+  if (o.now < o.watchUntil) return true;
+  return s.inProgress > 0 || (s.completed > 0 && s.pending > 0);
+}
+
+/** Poll interval in ms from the setting (0 = off, values below 5 s are raised to 5 s). */
+export function refreshIntervalMs(seconds: number | undefined): number {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(5, Math.min(600, n)) * 1000;
+}
+
+/**
+ * The text with every TODO status reset, so two texts that differ only in task statuses have the same key:
+ * then the preview can patch the task rows instead of re-rendering the page (diagrams stay as they are).
+ */
+export function structureKey(text: string): string {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let inFront = lines[0]?.trim() === "---";
+  return lines
+    .map((l, i) => {
+      if (inFront && i > 0 && l.trim() === "---") {
+        inFront = false;
+        return l;
+      }
+      if (inFront) return /^\s+status\s*:/.test(l) ? l.replace(/status\s*:.*/, "status: pending") : l;
+      return l.replace(/^(\s*(?:[-*+]|\d+[.)])\s+\[)( |x|X|~|\/|-)(\])/, "$1 $3");
+    })
+    .join("\n");
+}
+
 /** Count chip + mini bar for a heading whose section has TODOs. */
 export function sectionChipHtml(c: { total: number; completed: number; inProgress: number }): string {
   return (
@@ -183,6 +229,8 @@ export const MARKDOWN_TASKS_CSS = `
     .md .sec-chip { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; background: var(--vscode-badge-background, #616161); color: var(--vscode-badge-foreground, #fff); }
     .md .sec-bar { display: flex; width: 70px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--vscode-editorWidget-border, rgba(127,127,127,0.3)); }
     .md .sec-hidden { display: none !important; }
+    .md .task.flash { animation: anm-flash 1.7s ease-out; }
+    @keyframes anm-flash { from { background: color-mix(in srgb, var(--vscode-charts-green, #2ea043) 35%, transparent); } to { background: transparent; } }
     .mermaid-error { border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); border-radius: 6px; padding: 8px 12px; margin: 12px 0; background: color-mix(in srgb, var(--vscode-inputValidation-errorBorder, #be1100) 10%, transparent); }
     .mermaid-error-title { font-weight: 600; color: var(--vscode-errorForeground, #f85149); }
     .mermaid-error pre { margin: 6px 0 0; white-space: pre-wrap; font-size: 12px; }
@@ -191,6 +239,22 @@ export const MARKDOWN_TASKS_CSS = `
 
 /** Click handling for filters and section collapse (event delegation, so it survives re-rendering). */
 export const MARKDOWN_TASKS_JS = `
+  /** Before searching: every task visible (filter All) and no collapsed section (the find bar skips hidden text). */
+  function showAllTasks() {
+    document.querySelectorAll(".md").forEach(function (md) {
+      md.setAttribute("data-filter", "all");
+      md.querySelectorAll(".tf").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-filter") === "all"); });
+      md.querySelectorAll(".sec.collapsed").forEach(function (h) {
+        h.classList.remove("collapsed");
+        const t = h.querySelector(".sec-toggle");
+        if (t) t.setAttribute("aria-expanded", "true");
+      });
+      md.querySelectorAll(".sec-hidden").forEach(function (n) { n.classList.remove("sec-hidden"); });
+    });
+  }
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "f" || e.key === "F")) showAllTasks();
+  });
   document.addEventListener("click", function (e) {
     const target = e.target;
     if (!target || !target.closest) return;

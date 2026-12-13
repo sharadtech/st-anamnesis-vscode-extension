@@ -1,16 +1,19 @@
 import * as vscode from "vscode";
 
 /**
- * Text filter for one sidebar tree view.
+ * Filtering for one sidebar tree view.
  *
- * VS Code has no API for a text box inside a TreeView, so the view's title bar gets a Filter button that
- * opens an input box; the tree filters live while typing. The active filter is shown next to the view
- * title ("jen" · 3 of 41) and a Clear Filter button appears (context key `anamnesis.filter.<key>`).
- * The text is kept per view until it is cleared.
+ * - Filter button (`find`): the IDE's own find box for trees (`list.find`), which opens inside the view right
+ *   under its title bar. It highlights (or, with its filter toggle, hides) rows by label as you type.
+ *   VS Code has no API for a text box of our own inside a TreeView.
+ * - Saved Filter (`prompt`, in the view's ... menu): an input box; the extension filters the rows (name and
+ *   details, also collapsed children), shows `"jen" · 3 of 41` next to the view title and a Clear Filter
+ *   button (context key `anamnesis.filter.<key>`). The text is kept per view until it is cleared.
  */
 export class TreeFilter {
   private _text: string;
   private _view: vscode.TreeView<unknown> | undefined;
+  private _viewId: string | undefined;
   private _debounce: NodeJS.Timeout | undefined;
 
   constructor(
@@ -37,8 +40,23 @@ export class TreeFilter {
     return this._text.trim().length > 0;
   }
 
-  attach(view: vscode.TreeView<unknown>): void {
+  attach(view: vscode.TreeView<unknown>, viewId: string): void {
     this._view = view;
+    this._viewId = viewId;
+  }
+
+  /** Opens the IDE's find box inside the view (under its title bar); falls back to the Saved Filter box. */
+  async find(): Promise<void> {
+    if (!this._viewId) {
+      this.prompt();
+      return;
+    }
+    try {
+      await vscode.commands.executeCommand(`${this._viewId}.focus`);
+      await vscode.commands.executeCommand("list.find");
+    } catch {
+      this.prompt();
+    }
   }
 
   /** True when every word of the filter appears in one of the fields (case-insensitive). */

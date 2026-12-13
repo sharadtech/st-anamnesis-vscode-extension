@@ -87,6 +87,8 @@ The **AI Context** view stores one Markdown brief per project name. It is what y
 - Each row shows the latest version and the brief's **input-token estimate** (`≈12.4k tokens`, OpenAI o200k_base tokenizer); hover for its share of 32k / 128k / 200k / 1M context windows.
 - Click a row to read it: Markdown with tables and **Mermaid diagrams**. Hover for **Copy**, **Edit** and **Delete**. **+** adds a new one; **Filter** narrows the list.
 - **Plans and TODO lists** are shown as tasks, not raw `[ ]` text: a status icon per item (pending, in progress, completed, cancelled), the **Next** item a build continues from, a progress bar with **All / Open / Done** filters, and a count on each heading whose section has tasks (click the arrow to collapse it). Plan front-matter (`name`, `overview`, `todos:`) becomes a plan card at the top.
+- **Live plan progress:** while a plan is being built (an item in progress, or some done and some still pending; also for an hour after **Build → START**), the preview re-reads it every 10 seconds while it is visible and shows **Live · checked … ago**. Only what changed is updated: task rows that changed status flash, and your scroll position, filter, collapsed sections and diagrams stay as they are. The **Refresh** button (circular arrow) re-reads it at any time. If someone saves a newer version meanwhile, a bar offers to show it. Setting: `anamnesis.aiContext.autoRefreshSeconds` (`0` turns auto-refresh off).
+- **Find:** press **Cmd+F** / **Ctrl+F** in the preview (or the **Search** button in the toolbar) to search the AI Context like in a browser: matches are highlighted, Enter / Shift+Enter jump to the next / previous one. Hidden tasks and collapsed sections are shown first so everything can be found. The rendered compare view has the same find bar.
 - A Mermaid diagram with a syntax error shows an error box in its place, with Mermaid's message and the diagram source, instead of breaking the page.
 
 ### Versions and compare
@@ -154,7 +156,9 @@ usage: set -a; . '~/.anamnesis/credentials/mailing-server.env'; set +a; <command
 ## Sidebar and Account panel
 
 - **Account** (top of the sidebar): signed-in user, API key name, cloud or local status, this IDE's MCP gateway, and **MCP Tools & Skills**, a popup listing every tool the gateway serves and the installed skills.
-- Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**. Each has a **Filter** button (live text filter) and **Clear Filter**.
+- Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**.
+- **Filter** (funnel button) opens the IDE's find box inside the view, right under its title bar: matching rows are highlighted as you type, and the box's own filter toggle hides the others (set `"workbench.list.defaultFindMode": "filter"` to start in that mode). It matches row names of loaded (expanded) rows. Escape closes it.
+- **Saved Filter…** (in the view's **…** menu) filters on names and details, including collapsed rows, shows `"text" · n of m` next to the view title and is remembered; **Clear Filter** removes it.
 
 ## AI tools: MCP servers and skill
 
@@ -248,6 +252,7 @@ Most settings are edited in **Anamnesis Settings** (gear icon in the Knowledge G
 | `anamnesis.build.defaultPrompt` | `""` | Default Prompt for BUILDING Project; empty = the IDE default |
 | `anamnesis.build.terminalPasteDelayMs` | `2500` | Wait before typing the prompt into a terminal CLI (Claude Code, Codex) |
 | `anamnesis.credentials.exportTtlMinutes` | `15` | Minutes a credential set given to an agent stays on disk as an env file (1–1440) |
+| `anamnesis.aiContext.autoRefreshSeconds` | `10` | Seconds between refreshes of the plan progress in the AI Context preview while a plan is being built (`0` = off, minimum 5) |
 
 ## Supported project types
 

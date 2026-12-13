@@ -228,8 +228,13 @@
       },
       {
         "command": "anamnesis.filterProjects",
-        "title": "Anamnesis: Filter Knowledge Graphs…",
+        "title": "Anamnesis: Filter Knowledge Graphs (find box)",
         "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.savedFilterProjects",
+        "title": "Anamnesis: Saved Filter for Knowledge Graphs…",
+        "icon": "$(list-filter)"
       },
       {
         "command": "anamnesis.clearFilterProjects",
@@ -238,8 +243,13 @@
       },
       {
         "command": "anamnesis.filterPrompts",
-        "title": "Anamnesis: Filter Project Prompts…",
+        "title": "Anamnesis: Filter Project Prompts (find box)",
         "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.savedFilterPrompts",
+        "title": "Anamnesis: Saved Filter for Project Prompts…",
+        "icon": "$(list-filter)"
       },
       {
         "command": "anamnesis.clearFilterPrompts",
@@ -248,8 +258,13 @@
       },
       {
         "command": "anamnesis.filterCredentials",
-        "title": "Anamnesis: Filter Credentials…",
+        "title": "Anamnesis: Filter Credentials (find box)",
         "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.savedFilterCredentials",
+        "title": "Anamnesis: Saved Filter for Credentials…",
+        "icon": "$(list-filter)"
       },
       {
         "command": "anamnesis.clearFilterCredentials",
@@ -258,8 +273,13 @@
       },
       {
         "command": "anamnesis.filterAiContext",
-        "title": "Anamnesis: Filter AI Context…",
+        "title": "Anamnesis: Filter AI Context (find box)",
         "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.savedFilterAiContext",
+        "title": "Anamnesis: Saved Filter for AI Context…",
+        "icon": "$(list-filter)"
       },
       {
         "command": "anamnesis.clearFilterAiContext",
@@ -394,6 +414,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "anamnesis.savedFilterProjects",
+          "when": "view == anamnesis.projects",
+          "group": "9_filter@1"
+        },
+        {
           "command": "anamnesis.filterPrompts",
           "when": "view == anamnesis.projectPrompts",
           "group": "navigation@0"
@@ -402,6 +427,11 @@
           "command": "anamnesis.clearFilterPrompts",
           "when": "view == anamnesis.projectPrompts && anamnesis.filter.prompts",
           "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.savedFilterPrompts",
+          "when": "view == anamnesis.projectPrompts",
+          "group": "9_filter@1"
         },
         {
           "command": "anamnesis.filterCredentials",
@@ -414,6 +444,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "anamnesis.savedFilterCredentials",
+          "when": "view == anamnesis.aiCredentials",
+          "group": "9_filter@1"
+        },
+        {
           "command": "anamnesis.filterAiContext",
           "when": "view == anamnesis.aiContext",
           "group": "navigation@0"
@@ -422,6 +457,11 @@
           "command": "anamnesis.clearFilterAiContext",
           "when": "view == anamnesis.aiContext && anamnesis.filter.aiContext",
           "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.savedFilterAiContext",
+          "when": "view == anamnesis.aiContext",
+          "group": "9_filter@1"
         },
         {
           "command": "anamnesis.openToolsAndSkills",
@@ -647,6 +687,13 @@
           "type": "boolean",
           "default": true,
           "description": "When creating a knowledge graph, skip files and folders matched by the project's root .gitignore file."
+        },
+        "anamnesis.aiContext.autoRefreshSeconds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 600,
+          "markdownDescription": "AI Context preview: seconds between automatic refreshes of the plan progress while the preview is visible and the plan is being built (an item in progress, or some done and some pending; also for an hour after **Build → START** from the preview). `0` turns it off; the toolbar's Refresh button always works. Values below 5 are treated as 5."
         },
         "anamnesis.credentials.exportTtlMinutes": {
           "type": "number",

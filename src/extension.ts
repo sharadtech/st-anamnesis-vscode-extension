@@ -591,7 +591,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: projectsProvider,
     showCollapseAll: false,
   });
-  projectsFilter.attach(treeView);
+  projectsFilter.attach(treeView, "anamnesis.projects");
   context.subscriptions.push(treeView);
 
   projectPromptsProvider = new ProjectPromptsProvider(promptsFilter);
@@ -599,7 +599,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: projectPromptsProvider,
     showCollapseAll: false,
   });
-  promptsFilter.attach(promptsTreeView);
+  promptsFilter.attach(promptsTreeView, "anamnesis.projectPrompts");
   context.subscriptions.push(promptsTreeView);
 
   credentialsProvider = new CredentialsProvider(credentialsFilter);
@@ -607,7 +607,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: credentialsProvider,
     showCollapseAll: false,
   });
-  credentialsFilter.attach(credentialsTreeView);
+  credentialsFilter.attach(credentialsTreeView, "anamnesis.aiCredentials");
   context.subscriptions.push(credentialsTreeView);
 
   aiContextProvider = new AiContextProvider(aiContextFilter);
@@ -615,7 +615,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: aiContextProvider,
     showCollapseAll: true,
   });
-  aiContextFilter.attach(aiContextTreeView);
+  aiContextFilter.attach(aiContextTreeView, "anamnesis.aiContext");
   context.subscriptions.push(aiContextTreeView);
 
   for (const [cap, filter] of [
@@ -625,7 +625,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ["AiContext", aiContextFilter],
   ] as const) {
     context.subscriptions.push(
-      vscode.commands.registerCommand(`anamnesis.filter${cap}`, () => filter.prompt()),
+      // Filter button: the IDE's find box inside the view. Saved Filter (... menu): the extension's filter.
+      vscode.commands.registerCommand(`anamnesis.filter${cap}`, () => filter.find()),
+      vscode.commands.registerCommand(`anamnesis.savedFilter${cap}`, () => filter.prompt()),
       vscode.commands.registerCommand(`anamnesis.clearFilter${cap}`, () => filter.clear())
     );
   }
