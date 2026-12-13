@@ -234,9 +234,10 @@ const NETWORK_CODES = new Set([
 export function isNetworkError(err: unknown): boolean {
   if (err instanceof NetworkError) return true;
   if (!err || typeof err !== "object") return false;
-  const e = err as { name?: string; code?: string; message?: string; cause?: unknown };
+  const e = err as { name?: string; code?: unknown; message?: string; cause?: unknown };
   if (e.name === "AbortError" || e.name === "TimeoutError") return true;
-  if (e.code && (NETWORK_CODES.has(e.code) || e.code.startsWith("UND_ERR_"))) return true;
+  // MCP errors carry numeric codes (e.g. -32603): only Node's string codes mean a network failure.
+  if (typeof e.code === "string" && (NETWORK_CODES.has(e.code) || e.code.startsWith("UND_ERR_"))) return true;
   if (e.name === "TypeError" && /fetch failed|network/i.test(e.message || "")) return true;
   return e.cause !== undefined && e.cause !== err ? isNetworkError(e.cause) : false;
 }
