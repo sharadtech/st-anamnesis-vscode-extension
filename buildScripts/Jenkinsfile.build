@@ -178,6 +178,9 @@ buildScripts/**
 exImages/**
 logo.svg
 logo.png
+test/**
+.cursor/**
+.claude/**
 '''
                     echo 'Wrote .vscodeignore for VSIX packaging'
                 }
