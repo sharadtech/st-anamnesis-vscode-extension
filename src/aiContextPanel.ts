@@ -9,6 +9,17 @@ import {
 } from "./api";
 import { tokenLabel } from "./contextTokens";
 import { parseTodos, summarizeTodos } from "./contextTodos";
+import {
+  MARKDOWN_TASKS_CSS,
+  MARKDOWN_TASKS_JS,
+  SECTION_TOGGLE_HTML,
+  TASK_LINE_RE,
+  planCardHtml,
+  sectionChipHtml,
+  splitFrontMatter,
+  statusOfBox,
+  taskItemHtml,
+} from "./markdownTasks";
 import { diffWithDraft, relativeTime } from "./aiContextVersions";
 import { browseFolder, planBuild, startBuild, startChat, toolbarDefaults } from "./build/buildService";
 import type { BuildTarget } from "./build/types";
@@ -450,6 +461,7 @@ export class AiContextPanel {
     .dlg .row { align-items: center; }
     .dlg .dstatus { font-size: 12px; margin-left: 4px; }
     .dlg .dstatus.err { color: var(--vscode-errorForeground); }
+    ${MARKDOWN_TASKS_CSS}
   </style>
   ${mermaidScript}
 </head>
@@ -546,6 +558,7 @@ function viewScript(mermaid: boolean): string {
     : "";
   return `(function () {
       const vscode = acquireVsCodeApi();
+      ${MARKDOWN_TASKS_JS}
       const title = document.getElementById("title");
       const md = document.getElementById("md");
       const note = document.getElementById("note");
@@ -697,17 +710,37 @@ function todoLabel(text: string): string {
 /**
  * Webview JS that renders every `.mermaid` block one at a time with its own id. `mermaid.run` on several
  * diagrams that share node names (e.g. two versions side by side) draws them into the first one.
+ * Each diagram is parsed first: an invalid one is replaced in place by an error box (Mermaid's message and
+ * the source) instead of Mermaid's "Syntax error in text" graphic, which `render` appends to <body>.
  */
 export const MERMAID_RENDER_JS = `(async () => {
         let n = 0;
         for (const el of document.querySelectorAll(".mermaid")) {
           if (el.getAttribute("data-processed")) continue;
+          el.setAttribute("data-processed", "true");
+          const src = el.textContent || "";
+          const id = "anm" + Date.now().toString(36) + "x" + n++;
           try {
-            const r = await window.mermaid.render("anm" + Date.now().toString(36) + "x" + n++, el.textContent || "");
+            await window.mermaid.parse(src);
+            const r = await window.mermaid.render(id, src);
             el.innerHTML = r.svg;
-            el.setAttribute("data-processed", "true");
-          } catch (e) { /* stays as text */ }
+          } catch (e) {
+            for (const x of [id, "d" + id, "i" + id]) { const left = document.getElementById(x); if (left) left.remove(); }
+            const box = document.createElement("div");
+            box.className = "mermaid-error";
+            const title = document.createElement("div");
+            title.className = "mermaid-error-title";
+            title.textContent = "This Mermaid diagram could not be drawn";
+            const msg = document.createElement("pre");
+            msg.textContent = String((e && e.message) || e).split("\\n").slice(0, 4).join("\\n");
+            const code = document.createElement("pre");
+            code.className = "mermaid-src";
+            code.textContent = src;
+            box.append(title, msg, code);
+            el.replaceWith(box);
+          }
         }
+        document.querySelectorAll('body > div[id^="danm"]').forEach((d) => d.remove());
       })();`;
 
 export function mermaidExtensionInstalled(): boolean {
@@ -717,19 +750,30 @@ export function mermaidExtensionInstalled(): boolean {
 export function renderMarkdown(source: string): { html: string; hasMermaid: boolean } {
   const mermaidBlocks: string[] = [];
   const codeBlocks: string[] = [];
-  let text = source.replace(/\r\n/g, "\n");
+  const normalized = source.replace(/\r\n/g, "\n");
+  // TODO lists: same parser as get_build_progress, so the "Next" item is the one a build continues from.
+  const todos = parseTodos(normalized);
+  const summary = summarizeTodos(todos);
+  const nextId = summary.next ? (summary.next.kind === "frontmatter" ? `fm:${summary.next.id}` : summary.next.id) : undefined;
+  const fm = splitFrontMatter(normalized);
+  const card = planCardHtml(fm, todos.filter((t) => t.kind === "frontmatter"), summary, nextId, inlineMarkdown);
+  let text = fm.body;
   text = text.replace(/```mermaid[ \t]*\n([\s\S]*?)```/g, (_m, body: string) => {
     mermaidBlocks.push(String(body).replace(/\n$/, ""));
     return `\n\n@@MERMAID${mermaidBlocks.length - 1}@@\n\n`;
   });
-  text = text.replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g, (_m, lang: string, body: string) => {
+  text = text.replace(/(```|~~~)([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)\1/g, (_m, _fence: string, lang: string, body: string) => {
     const label = lang ? ` class="language-${escapeHtml(lang)}"` : "";
     codeBlocks.push(`<pre><code${label}>${escapeHtml(String(body).replace(/\n$/, ""))}</code></pre>`);
     return `\n\n@@CODE${codeBlocks.length - 1}@@\n\n`;
   });
   const lines = escapeHtml(text).split("\n");
-  const out: string[] = [];
+  const out: string[] = card ? [card] : [];
   let i = 0;
+  // Headings: per-section TODO counts (a section runs to the next heading of the same or a higher level).
+  const sections: { level: number; total: number; completed: number; inProgress: number }[] = [];
+  const open: number[] = [];
+  let checkbox = 0;
   const flushParagraph = (buf: string[]) => {
     if (!buf.length) return;
     out.push(`<p>${inlineMarkdown(buf.join(" "))}</p>`);
@@ -762,8 +806,31 @@ export function renderMarkdown(source: string): { html: string; hasMermaid: bool
     if (heading) {
       flushParagraph(paragraph);
       const level = heading[1].length + 1;
-      out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+      while (open.length && sections[open[open.length - 1]].level >= level) open.pop();
+      const k = sections.push({ level, total: 0, completed: 0, inProgress: 0 }) - 1;
+      open.push(k);
+      out.push(`<h${level} class="sec@@SECC${k}@@" data-level="${level}">@@SECA${k}@@<span>${inlineMarkdown(heading[2])}</span>@@SECB${k}@@</h${level}>`);
       i += 1;
+      continue;
+    }
+    if (TASK_LINE_RE.test(line)) {
+      flushParagraph(paragraph);
+      const items: string[] = [];
+      while (i < lines.length && TASK_LINE_RE.test(lines[i])) {
+        const m = TASK_LINE_RE.exec(lines[i])!;
+        const status = statusOfBox(m[2]);
+        checkbox += 1;
+        for (const k of open) {
+          sections[k].total += 1;
+          if (status === "completed") sections[k].completed += 1;
+          if (status === "in_progress") sections[k].inProgress += 1;
+        }
+        items.push(
+          taskItemHtml(status, inlineMarkdown(m[3]), { next: nextId === `todo-${checkbox}`, indent: Math.floor(m[1].replace(/\t/g, "  ").length / 2) })
+        );
+        i += 1;
+      }
+      out.push(`<ul class="tasks">${items.join("")}</ul>`);
       continue;
     }
     if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) {
@@ -787,7 +854,7 @@ export function renderMarkdown(source: string): { html: string; hasMermaid: bool
       const ordered = /^\d+\. /.test(line);
       const items: string[] = [];
       const pattern = ordered ? /^\d+\. (.*)$/ : /^[-*] (.*)$/;
-      while (i < lines.length && pattern.test(lines[i])) {
+      while (i < lines.length && pattern.test(lines[i]) && !TASK_LINE_RE.test(lines[i])) {
         const match = pattern.exec(lines[i]);
         items.push(`<li>${inlineMarkdown(match ? match[1] : "")}</li>`);
         i += 1;
@@ -812,7 +879,15 @@ export function renderMarkdown(source: string): { html: string; hasMermaid: bool
     i += 1;
   }
   flushParagraph(paragraph);
-  return { html: out.join("\n"), hasMermaid: mermaidBlocks.length > 0 };
+  const html = out
+    .join("\n")
+    .replace(/@@SEC([ABC])(\d+)@@/g, (_m, part: string, n: string) => {
+      const s = sections[Number(n)];
+      if (!s || !s.total) return "";
+      if (part === "C") return " has-tasks";
+      return part === "A" ? SECTION_TOGGLE_HTML : sectionChipHtml(s);
+    });
+  return { html, hasMermaid: mermaidBlocks.length > 0 };
 }
 
 function isMarkdownTableStart(lines: string[], index: number): boolean {

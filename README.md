@@ -86,6 +86,8 @@ The **AI Context** view stores one Markdown brief per project name. It is what y
 
 - Each row shows the latest version and the brief's **input-token estimate** (`≈12.4k tokens`, OpenAI o200k_base tokenizer); hover for its share of 32k / 128k / 200k / 1M context windows.
 - Click a row to read it: Markdown with tables and **Mermaid diagrams**. Hover for **Copy**, **Edit** and **Delete**. **+** adds a new one; **Filter** narrows the list.
+- **Plans and TODO lists** are shown as tasks, not raw `[ ]` text: a status icon per item (pending, in progress, completed, cancelled), the **Next** item a build continues from, a progress bar with **All / Open / Done** filters, and a count on each heading whose section has tasks (click the arrow to collapse it). Plan front-matter (`name`, `overview`, `todos:`) becomes a plan card at the top.
+- A Mermaid diagram with a syntax error shows an error box in its place, with Mermaid's message and the diagram source, instead of breaking the page.
 
 ### Versions and compare
 

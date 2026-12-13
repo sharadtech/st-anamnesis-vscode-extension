@@ -280,6 +280,13 @@ slashes or colons (\`A["Gateway :17840"]\`), use \`<br/>\` for line breaks, and 
 characters Mermaid cannot parse. Use Markdown tables for settings, ports, endpoints and
 environment variables.
 
+Mermaid syntax traps (each breaks the whole diagram with "Syntax error in text"):
+
+- **No \`;\` inside text**: Mermaid ends a statement at \`;\`, also inside sequence-diagram messages
+  and notes. Write \`,\` or the entity \`#59;\` (shown as \`;\`): \`A->>B: set -a#59; . file\`.
+- \`#\` starts an entity (\`#35;\` for a literal \`#\`); in flowchart labels put \`()[]{}|:\` inside quotes.
+- Before saving, check each diagram would parse; when unsure, simplify the label rather than risk it.
+
 ### Reading and comparing versions
 
 - Without a version in the prompt, \`get_project_context(key)\` returns the latest version: use it.

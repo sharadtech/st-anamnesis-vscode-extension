@@ -6,6 +6,7 @@ import {
   restoreAiContextVersion,
 } from "./api";
 import { MERMAID_RENDER_JS, escapeHtml, getNonce, mermaidExtensionInstalled, renderMarkdown } from "./aiContextPanel";
+import { MARKDOWN_TASKS_CSS, MARKDOWN_TASKS_JS } from "./markdownTasks";
 import { compactNumber } from "./contextTokens";
 
 /**
@@ -341,6 +342,7 @@ export class AiContextComparePanel {
   .md blockquote { margin: 0.6em 0; padding-left: 12px; border-left: 3px solid var(--vscode-textBlockQuote-border, #888); }
   .note { color: var(--vscode-descriptionForeground); font-size: 12px; padding: 4px 12px; }
   .err { color: var(--vscode-errorForeground); padding: 12px; }
+  ${MARKDOWN_TASKS_CSS}
 </style>
 ${mermaidScript}
 </head><body>
@@ -365,6 +367,7 @@ ${mermaidScript}
 (function () {
   const vscode = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
+  ${MARKDOWN_TASKS_JS}
   let latest = 0, syncing = false;
   for (const s of ["left", "right"]) {
     $(s + "Sel").addEventListener("change", (e) => vscode.postMessage({ type: "select", side: s, version: Number(e.target.value) }));
