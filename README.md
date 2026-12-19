@@ -4,7 +4,7 @@
 
 Anamnesis keeps a **versioned AI Context** (a Markdown project brief) and a **knowledge graph** for each of your projects, and serves both to your agents through MCP. From any AI Context, one click opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with the right model, effort and prompt already typed in, ready to **build** the project or **chat** about it.
 
-Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://www.anamnesis.cloud) or fully offline.
+Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://anamnesis.cloud) or fully offline.
 
 ![AI Context preview with the Build and Chat toolbar](exImages/screenshots/ai-context-preview.png)
 
@@ -22,7 +22,7 @@ Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://www.a
 ## Quick start
 
 1. Install the extension and open **Anamnesis** in the activity bar.
-2. Open **Anamnesis Settings** (gear icon), enter your Client Id and Secret Key from [Anamnesis Cloud](https://www.anamnesis.cloud) (optional: without them everything is stored on this machine), then click **Install MCP & Skill**.
+2. Open **Anamnesis Settings** (gear icon), enter your Client Id and Secret Key from [Anamnesis Cloud](https://anamnesis.cloud) (optional: without them everything is stored on this machine), then click **Install MCP & Skill**.
 3. Right-click a project folder in the Explorer → **Anamnesis: Create Knowledge Graph**.
 4. Ask your agent: *"Create Anamnesis Context for the project : &lt;project path&gt; and store it against the project name = &lt;project name&gt;"*. Or add one yourself with **+** in the **AI Context** view.
 5. Open the AI Context and press **Build** or **Chat**.
@@ -327,7 +327,7 @@ For Java/Maven/AEM repos, add build output folders to `anamnesis.excludeGlobs` t
 
 ## Anamnesis Cloud
 
-Create an account at [anamnesis.cloud](https://www.anamnesis.cloud) to keep graphs, AI Context versions, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
+Create an account at [anamnesis.cloud](https://anamnesis.cloud) to keep graphs, AI Context versions, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
 
 ## License
 

@@ -6,6 +6,10 @@
   "publisher": "sharadtech",
   "license": "MIT",
   "icon": "media/icon.png",
+  "homepage": "https://anamnesis.cloud",
+  "bugs": {
+    "url": "https://github.com/sharadtech/st-anamnesis-vscode-extension/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/sharadtech/st-anamnesis-vscode-extension"
