@@ -4,7 +4,7 @@
 
 Anamnesis keeps a **versioned AI Context** (a Markdown project brief) and a **knowledge graph** for each of your projects, and serves both to your agents through MCP. From any AI Context, one click opens a new chat in **Claude Code**, **Cursor**, **GitHub Copilot** or **Codex** with the right model, effort and prompt already typed in, ready to **build** the project or **chat** about it.
 
-Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://anamnesis.cloud) or fully offline.
+Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://anamnesis.cloud) or fully offline. Made by [SharadTech](https://sharadtech.com).
 
 ![AI Context preview with the Build and Chat toolbar](exImages/screenshots/ai-context-preview.png)
 
@@ -328,6 +328,10 @@ For Java/Maven/AEM repos, add build output folders to `anamnesis.excludeGlobs` t
 ## Anamnesis Cloud
 
 Create an account at [anamnesis.cloud](https://anamnesis.cloud) to keep graphs, AI Context versions, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
+
+## About SharadTech
+
+Anamnesis is a product of [SharadTech](https://sharadtech.com) (Sharad Tech Ltd.), which designs, builds, deploys and supports AI agents for businesses. Read [how Anamnesis was built](https://sharadtech.com/work/anamnesis.html), or [ask for a quotation](https://sharadtech.com/get-a-quote.html) for an agent of your own.
 
 ## License
 
