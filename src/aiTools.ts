@@ -335,6 +335,15 @@ When the user says **Use Anamnesis and fetch the project context against the key
 2. Treat the returned \`context\` as the working brief for the current request. Follow it when planning and delivering the new requirement.
 3. If no context is stored for that key, say so and continue without inventing a stored brief.
 
+**Large AI Contexts: load only what the task needs.** Every token you load is paid for again on each turn of
+the conversation. When the request concerns one area (for example "release this project" or "how do we
+deploy"), call \`get_project_context\` with \`outline: true\` first: it returns the headings with token sizes and
+no text. Then call it with \`sections: ["Release and publish"]\` (heading text or \`"Parent > Child"\`,
+case-insensitive; part of a heading also matches) to load only those sections and their subsections. The
+answer lists \`sections.matched\` and \`sections.missing\`, and \`fullTokens\` for the whole context. Load the full
+context when the task spans the whole project (planning, a new feature, a review, **Build**), and always load
+the full context before saving with \`mode: "replace"\`.
+
 ## Stored credentials (local MCP)
 
 When the Anamnesis extension is running, a second MCP server **anamnesis-credentials**

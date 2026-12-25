@@ -14,6 +14,7 @@ import { config, fetchCredentialSet, fetchCredentialSets, isNetworkError, projec
 import { contextForCipher, decryptCredentialSet } from "./credentialsCrypto";
 import { DEFAULT_EXPORT_TTL_MINUTES, exportCredentialSet, shellQuote } from "./credentialsExport";
 import { LOCAL_GRAPH_TOOLS } from "./graphQuery";
+import { SECTIONS_SCHEMA_PROPS, SECTIONS_TOOL_HINT, sectionOptions, shapeContextToolResult } from "./contextSections";
 import { describeReason, getModeState, isLocalMode, markOffline, modeReady } from "./mode";
 
 /**
@@ -276,6 +277,29 @@ function runLocalTool(name: string, args: Record<string, unknown>) {
   }
 }
 
+/** Cloud tool list + the gateway's get_project_context options (sections, outline). */
+function withSectionOptions<T extends { tools?: unknown }>(res: T): T {
+  if (!Array.isArray(res.tools)) return res;
+  const tools = (res.tools as Array<Record<string, any>>).map((t) => {
+    if (t?.name !== "get_project_context") return t;
+    const schema = t.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema : { type: "object", properties: {} };
+    const description = String(t.description ?? "");
+    return {
+      ...t,
+      description: description.includes("outline: true") ? description : description + SECTIONS_TOOL_HINT,
+      inputSchema: { ...schema, properties: { ...(schema.properties ?? {}), ...SECTIONS_SCHEMA_PROPS } },
+    };
+  });
+  return { ...res, tools };
+}
+
+function withoutSectionArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const { sections: _s, outline: _o, ...rest } = args;
+  void _s;
+  void _o;
+  return rest;
+}
+
 function createGraphServer(): Server {
   const server = new Server(
     { name: "anamnesis", version: "1.0.0" },
@@ -285,7 +309,7 @@ function createGraphServer(): Server {
     await modeReady();
     if (!isLocalMode()) {
       const res = await viaCloud((c) => c.listTools());
-      if (res) return res;
+      if (res) return withSectionOptions(res);
     }
     return localToolList();
   });
@@ -293,9 +317,13 @@ function createGraphServer(): Server {
     const name = req.params.name;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     await modeReady();
+    // get_project_context sections / outline: the gateway asks the cloud for the whole text (the cloud tool
+    // may not know these arguments) and returns only the requested part.
+    const opts = name === "get_project_context" ? sectionOptions(args) : undefined;
     if (!isLocalMode()) {
-      const res = await viaCloud((c) => c.callTool({ name, arguments: args }));
-      if (res) return res;
+      const cloudArgs = opts?.active ? withoutSectionArgs(args) : args;
+      const res = await viaCloud((c) => c.callTool({ name, arguments: cloudArgs }));
+      if (res) return opts?.active ? shapeContextToolResult(res as { isError?: unknown; content?: unknown }, opts) : res;
     }
     return runLocalTool(name, args);
   });

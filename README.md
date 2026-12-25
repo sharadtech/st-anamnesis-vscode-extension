@@ -178,7 +178,7 @@ The configs hold only a local bearer token, never your Secret Key.
 |---|---|
 | `list_projects`, `graph_stats`, `search_symbols`, `get_node`, `get_neighbors`, `shortest_path`, `impact_of_change`, `god_nodes`, `query_graph` | Knowledge-graph queries |
 | `context-save(project, context, mode?, removeSections?, baseVersion?, changeSummary?)` / `save_project_context(key, …)` | Save a new version. Default `merge` merges sections by heading; `removeSections` deletes obsolete ones; `replace` rewrites the whole text, only when you ask for it |
-| `get_project_context(key, version?)` | Latest version, or an older one (`7`, or `-1` for the one before the latest) |
+| `get_project_context(key, version?, sections?, outline?)` | Latest version, or an older one (`7`, or `-1` for the one before the latest). `sections: ["Release and publish"]` loads only those sections and their subsections (heading text or `"Parent > Child"`, case-insensitive, part of a heading matches); `outline: true` returns just the headings with token sizes. On a 24k-token AI Context, one section was under 2k tokens |
 | `list_project_context_versions(key)` | Versions with date, source, mode, tokens and change summary |
 | `get_project_context_versions(key, versions, format?)` | Read up to 5 versions at once (`full`, `diff` or `both`) |
 | `list_project_contexts` | All project names with latest version and token estimate |

@@ -256,6 +256,48 @@ test("gateway: credentials endpoint decrypts local sets offline; bad token rejec
   assert.equal(res.status, 401);
 });
 
+test("gateway: get_project_context sections / outline work on top of the cloud answer", async () => {
+  await goOnline();
+  const info = await startCredentialsMcpServer();
+  const client = await mcpClient(info.graphUrl, info.token);
+  const tool = (await client.listTools()).tools.find((t) => t.name === "get_project_context")!;
+  const props = (tool.inputSchema as any).properties;
+  assert.ok(props.sections && props.outline, "the gateway adds sections and outline to the cloud tool");
+  assert.match(tool.description ?? "", /outline: true/);
+
+  cloud.contextToolArgs = [];
+  const part = text(await client.callTool({ name: "get_project_context", arguments: { key: "P", sections: ["release and PUBLISH"] } }));
+  assert.equal(part.partial, true);
+  assert.equal(part.context, "# P\n## Release and publish (Jenkins)\nRun Release, then Publish.\n\n### History\n- 1.0");
+  assert.deepEqual(part.sections.matched, ["P > Release and publish (Jenkins)"]);
+  assert.ok(part.tokens < part.fullTokens);
+  assert.deepEqual(cloud.contextToolArgs, [{ key: "P" }], "sections is not forwarded to the cloud");
+
+  const outline = text(await client.callTool({ name: "get_project_context", arguments: { key: "P", outline: true } }));
+  assert.equal(outline.context, undefined);
+  assert.deepEqual(outline.outline.map((o: any) => o.path), ["P", "P > Overview", "P > Release and publish (Jenkins)", "P > Release and publish (Jenkins) > History"]);
+
+  const plain = text(await client.callTool({ name: "get_project_context", arguments: { key: "P" } }));
+  assert.equal(plain.context, cloud.contextToolText, "without the options the cloud answer is unchanged");
+  assert.equal(plain.partial, undefined);
+  await client.close();
+});
+
+test("local mode: get_project_context sections", async () => {
+  await goOffline();
+  await api.saveAiContext({ projectName: "LocalSections", context: "# L\n## Build\nnpm run build\n## Deploy\nscp it\n" });
+  const info = await startCredentialsMcpServer();
+  const client = await mcpClient(info.graphUrl, info.token);
+  const r = text(await client.callTool({ name: "get_project_context", arguments: { key: "LocalSections", sections: "deploy" } }));
+  assert.equal(r.mode, "local");
+  assert.equal(r.context, "# L\n## Deploy\nscp it");
+  const miss = text(await client.callTool({ name: "get_project_context", arguments: { key: "LocalSections", sections: ["nope"] } }));
+  assert.deepEqual(miss.sections.missing, ["nope"]);
+  assert.deepEqual(miss.availableSections, ["L", "L > Build", "L > Deploy"]);
+  await client.close();
+  await goOnline();
+});
+
 // ------------------------------------------------------------ AI Context versions (cloud)
 
 test("ai context versions (cloud): list, read, restore, 409 on a stale edit, tokens filled in", async () => {

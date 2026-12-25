@@ -5,6 +5,7 @@
  * aiTools.ts).
  */
 import { createTwoFilesPatch } from "diff";
+import { SECTIONS_SCHEMA_PROPS, SECTIONS_TOOL_HINT, sectionOptions, shapeContextAnswer } from "./contextSections";
 import * as local from "./localStore";
 import { parseTodos, summarizeTodos, TODO_STATUSES, TodoUpdate } from "./contextTodos";
 
@@ -624,16 +625,22 @@ export const LOCAL_GRAPH_TOOLS: LocalToolDef[] = [
   {
     name: "get_project_context",
     description:
-      "Fetch the AI Context for a project key and use it as the working brief. Returns the LATEST version by default. To read an older version, pass version: a number (e.g. 7) or a negative offset (-1 = the version before the latest). Use list_project_context_versions to see which versions exist, and get_project_context_versions to read or compare several at once.",
+      "Fetch the AI Context for a project key and use it as the working brief. Returns the LATEST version by default. To read an older version, pass version: a number (e.g. 7) or a negative offset (-1 = the version before the latest). Use list_project_context_versions to see which versions exist, and get_project_context_versions to read or compare several at once." +
+      SECTIONS_TOOL_HINT,
     inputSchema: {
       type: "object",
       properties: {
         key: S("Project name / key whose AI Context should be loaded."),
         version: { type: "integer", description: "Omit for the latest. A version number, or -1, -2 ... counted back from the latest." },
+        ...SECTIONS_SCHEMA_PROPS,
       },
       required: ["key"],
     },
-    run: getProjectContext,
+    run: (a) => {
+      const answer = getProjectContext(a);
+      const opts = sectionOptions(a);
+      return opts.active && typeof answer === "object" ? shapeContextAnswer(answer, opts) : answer;
+    },
   },
   {
     name: "list_project_context_versions",

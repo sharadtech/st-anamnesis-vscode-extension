@@ -2,6 +2,7 @@
 import * as http from "http";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
 export const CLIENT_ID = "cid";
@@ -25,6 +26,10 @@ export class FakeCloud {
   /** Bodies of created prompts, for assertions. */
   promptBodies: any[] = [];
   mcpCalls: string[] = [];
+  /** Arguments the cloud's get_project_context received (the gateway must not forward sections / outline). */
+  contextToolArgs: Record<string, unknown>[] = [];
+  /** Text returned by the cloud's get_project_context. */
+  contextToolText = "# P\n\n## Overview\nSmall project.\n\n## Release and publish (Jenkins)\nRun Release, then Publish.\n\n### History\n- 1.0\n";
   private server?: http.Server;
   port = 0;
 
@@ -218,6 +223,18 @@ export class FakeCloud {
       this.mcpCalls.push("list_projects");
       return { content: [{ type: "text", text: JSON.stringify({ mode: "cloud", projects: [...this.graphs.keys()] }) }] };
     });
+    // Like the production server before section options: only key and version are known.
+    server.registerTool(
+      "get_project_context",
+      { description: "Fetch the AI Context for a project key.", inputSchema: { key: z.string(), version: z.number().optional() } },
+      async (args: Record<string, unknown>, extra: unknown) => {
+        void extra;
+        this.contextToolArgs.push(args);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ key: args.key, version: 3, latestVersion: 3, isLatest: true, tokens: 40, context: this.contextToolText }) }],
+        };
+      }
+    );
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
       void transport.close();
