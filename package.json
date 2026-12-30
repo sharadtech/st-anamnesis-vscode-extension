@@ -2,7 +2,7 @@
   "name": "anamnesis",
   "displayName": "Anamnesis Cloud",
   "description": "Interactive Anamnesis knowledge graphs, AI Context, AI diagrams, prompts, and credentials for AI-assisted coding.",
-  "version": "1.5.0-SNAPSHOT",
+  "version": "1.5.1-SNAPSHOT",
   "publisher": "sharadtech",
   "license": "MIT",
   "icon": "media/icon.png",
