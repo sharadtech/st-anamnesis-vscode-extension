@@ -11,6 +11,7 @@ import { ToolsPanel } from "./toolsPanel";
 import { migrateBuildSettings } from "./build/buildService";
 import { installCompanionsCommand, installCompanionsOnStartup } from "./companions";
 import { TreeFilter } from "./treeFilter";
+import { filtered, localSuffix, MessageTreeItem, noMatch } from "./treeItems";
 import { tokenLabel, tokenTooltip } from "./contextTokens";
 import {
   AI_CONTEXT_SCHEME,
@@ -31,6 +32,8 @@ import {
   deleteCredentialSet,
   setCredentialSetLocked,
   fetchAiContexts,
+  fetchDiagrams,
+  diagramsSupported,
   fetchAiContextVersions,
   fetchAiContext,
   deleteAiContext,
@@ -52,7 +55,10 @@ import {
   onDidChangeMode,
   probe,
 } from "./mode";
-import { counts as localCounts, isEmpty as localStoreEmpty, localRoot } from "./localStore";
+import { announce } from "./diagram/diagramStore";
+import { DiagramsPart, diagramStatus, registerDiagrams } from "./diagram/diagramsView";
+import { setExtensionFolder } from "./diagram/engine";
+import { counts as localCounts, pendingCount as localPendingCount, isEmpty as localStoreEmpty, localRoot } from "./localStore";
 import { ConflictKind, syncLocalToCloud } from "./sync";
 import { generateAndUpload } from "./generate";
 import {
@@ -77,31 +83,6 @@ import { deleteAllExports, deleteOwnExports, sweepExpired } from "./credentialsE
 
 // ---- Sidebar tree views (Knowledge Graphs, Project Prompts, Credentials, AI Context) ----
 // Who is signed in and cloud / local status are shown in the Account view above them (accountView.ts).
-
-class MessageTreeItem extends vscode.TreeItem {
-  constructor(
-    public readonly tag: string,
-    label: string,
-    detail: string,
-    icon: string
-  ) {
-    super(label, vscode.TreeItemCollapsibleState.None);
-    this.contextValue = "message";
-    this.description = detail;
-    this.iconPath = new vscode.ThemeIcon(icon);
-  }
-}
-
-const localSuffix = (id: string | undefined) => (isLocalId(id) ? " · local (not uploaded yet)" : "");
-
-/** Applies a view's text filter and reports "x of y" next to the view title. */
-function filtered<T>(filter: TreeFilter, items: T[], fields: (item: T) => Array<string | undefined>): T[] {
-  const shown = items.filter((i) => filter.matches(...fields(i)));
-  filter.report(shown.length, items.length);
-  return shown;
-}
-
-const noMatch = (filter: TreeFilter) => new MessageTreeItem("no-match", filter.noMatchText(), "", "filter");
 
 class ProjectTreeItem extends vscode.TreeItem {
   constructor(
@@ -150,16 +131,21 @@ type ProjectPromptsTreeItem = MessageTreeItem | ProjectPromptTreeItem;
 type CredentialsTreeItem = MessageTreeItem | CredentialSetTreeItem;
 type AiContextTreeItem = MessageTreeItem | AiContextRecordTreeItem | AiContextVersionTreeItem;
 
-class AiContextRecordTreeItem extends vscode.TreeItem {
-  constructor(public readonly row: AiContextRow, versioned: boolean) {
+export class AiContextRecordTreeItem extends vscode.TreeItem {
+  /**
+   * A plain row unless its history is open: the IDE's find box never hides a row that can be expanded and was
+   * not opened yet (AbstractTree `defaultFindVisibility`), so expandable rows would make Filter useless.
+   */
+  constructor(public readonly row: AiContextRow, versioned: boolean, historyOpen = false) {
     super(
       row.projectName,
-      versioned ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None
+      versioned && historyOpen ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None
     );
     const tokens = typeof row.tokens === "number" ? row.tokens : 0;
     const chars = typeof row.size === "number" ? row.size : String(row.context ?? "").length;
     const version = Number(row.version) || 0;
-    this.id = `aiContext:${row._id}`;
+    // The IDE keeps the expanded state per id, so a row that turns expandable needs an id of its own.
+    this.id = `aiContext:${row._id}${versioned && historyOpen ? ":history" : ""}`;
     this.contextValue = "aiContext";
     this.description = [tokenLabel(tokens), version ? `v${version}` : ""].filter(Boolean).join(" · ") + localSuffix(row._id);
     this.iconPath = new vscode.ThemeIcon("note");
@@ -170,7 +156,7 @@ class AiContextRecordTreeItem extends vscode.TreeItem {
         tokenTooltip(tokens, chars).split("\n").join("  \n"),
         "",
         row.updatedAt ? `Updated ${new Date(row.updatedAt).toLocaleString()}` : "",
-        versioned ? "Click to view · expand for versions" : "Click to view",
+        versioned ? "Click to view · the clock button lists the versions" : "Click to view",
       ]
         .filter((l, i, all) => l || all[i - 1])
         .join("\n")
@@ -366,16 +352,32 @@ let projectsProvider: ProjectsProvider;
 let projectPromptsProvider: ProjectPromptsProvider;
 let credentialsProvider: CredentialsProvider;
 let aiContextProvider: AiContextProvider;
+let diagrams: DiagramsPart | undefined;
 let accountView: AccountViewProvider | undefined;
 
-class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
+export class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
   private _onDidChange = new vscode.EventEmitter<void>();
+  /** Records whose versions are listed below them. */
+  private readonly _historyOpen = new Set<string>();
+  /** The last list, used once more when only the history of a record is opened or closed. */
+  private _rows: AiContextRow[] = [];
+  private _reuseRows = false;
   readonly onDidChangeTreeData = this._onDidChange.event;
 
   constructor(readonly filter: TreeFilter) {}
 
   refresh(): void {
+    this._reuseRows = false;
     this._onDidChange.fire();
+  }
+
+  /** Lists the versions below a record, or makes it a plain row again. */
+  setHistoryOpen(item: AiContextRecordTreeItem, open: boolean): AiContextRecordTreeItem {
+    if (open) this._historyOpen.add(item.recordId);
+    else this._historyOpen.delete(item.recordId);
+    this._reuseRows = this._rows.length > 0;
+    this._onDidChange.fire();
+    return new AiContextRecordTreeItem(item.row, aiContextVersioningSupported(item.recordId), open);
   }
 
   getTreeItem(element: AiContextTreeItem): AiContextTreeItem {
@@ -395,7 +397,9 @@ class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
       return [];
     }
     try {
-      const rows = await fetchAiContexts();
+      const rows = this._reuseRows ? this._rows : await fetchAiContexts();
+      this._reuseRows = false;
+      this._rows = rows;
       if (!rows.length) {
         this.filter.report(0, 0);
         return [
@@ -408,9 +412,10 @@ class AiContextProvider implements vscode.TreeDataProvider<AiContextTreeItem> {
         ];
       }
       const items = rows.map(
-        (row: AiContextRow) => new AiContextRecordTreeItem(row, aiContextVersioningSupported(row._id))
+        (row: AiContextRow) =>
+          new AiContextRecordTreeItem(row, aiContextVersioningSupported(row._id), this._historyOpen.has(row._id))
       );
-      const shown = filtered(this.filter, items, (i) => [i.projectName]);
+      const shown = filtered(this.filter, items, (i) => [i.projectName, String(i.description ?? "")]);
       return shown.length ? shown : [noMatch(this.filter)];
     } catch (err) {
       vscode.window.showWarningMessage(
@@ -529,7 +534,8 @@ async function setCredentialLock(
 
 export function activate(context: vscode.ExtensionContext): void {
   // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
-  setGatewayIdentity(gatewayIdentity());
+  setGatewayIdentity({ ...gatewayIdentity(), version: String(context.extension.packageJSON.version ?? "") });
+  setExtensionFolder(context.extensionPath);
 
   // BUILD defaults live in Anamnesis Settings (anamnesis.build.*); companion extensions are installed silently.
   AiContextPanel.extension = context;
@@ -616,7 +622,14 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
   });
   aiContextFilter.attach(aiContextTreeView, "anamnesis.aiContext");
-  context.subscriptions.push(aiContextTreeView);
+  context.subscriptions.push(
+    aiContextTreeView,
+    aiContextTreeView.onDidCollapseElement(({ element }) => {
+      if (element instanceof AiContextRecordTreeItem) aiContextProvider.setHistoryOpen(element, false);
+    })
+  );
+
+  diagrams = registerDiagrams(context);
 
   for (const [cap, filter] of [
     ["Projects", projectsFilter],
@@ -685,7 +698,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("anamnesis.showAiContextHistory", async (item?: AiContextRecordTreeItem) => {
       if (!(item instanceof AiContextRecordTreeItem)) return;
-      await aiContextTreeView.reveal(item, { expand: true, focus: true, select: true });
+      if (!aiContextVersioningSupported(item.recordId)) {
+        vscode.window.showInformationMessage("Anamnesis: this server does not keep versions of AI Context.");
+        return;
+      }
+      const opened = aiContextProvider.setHistoryOpen(item, true);
+      await aiContextTreeView.reveal(opened, { expand: true, focus: true, select: true });
     }),
     vscode.commands.registerCommand(
       "anamnesis.compareAiContextVersions",
@@ -1140,6 +1158,8 @@ export function activate(context: vscode.ExtensionContext): void {
         projectPromptsProvider.refresh();
         credentialsProvider.refresh();
         aiContextProvider.refresh();
+        diagrams?.reset();
+        diagrams?.refresh();
         if (GraphPanel.current) {
           GraphPanel.current.refresh();
         }
@@ -1220,6 +1240,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void refreshGatewayHealth();
       refreshAllViews();
       if (state.mode === "cloud") {
+        diagrams?.uploadDrafts();
         void runSync(false);
       } else if (state.reason === "unreachable") {
         vscode.window.showWarningMessage(
@@ -1235,6 +1256,7 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatus();
     refreshAllViews();
     if (state.mode === "cloud") {
+      diagrams?.uploadDrafts();
       void runSync(false);
     }
   });
@@ -1279,6 +1301,7 @@ function refreshAllViews(): void {
   projectPromptsProvider?.refresh();
   credentialsProvider?.refresh();
   aiContextProvider?.refresh();
+  diagrams?.refresh();
   GraphPanel.current?.refresh();
   accountView?.update();
 }
@@ -1333,8 +1356,7 @@ function servedByLabel(slot: GatewaySlot | undefined): string {
 
 function statusRows(): StatusRow[] {
   const state = getModeState();
-  const c = localCounts();
-  const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
+  const pending = localPendingCount();
   const cloudLight: Light = state.mode === "cloud" ? "green" : state.reason === "auth-failed" ? "red" : "yellow";
   const rows: StatusRow[] = [
     {
@@ -1344,7 +1366,7 @@ function statusRows(): StatusRow[] {
       servedBy: config().serverUrl || "not configured",
     },
     {
-      service: "Sidebar: graphs, prompts, AI Context, credentials",
+      service: "Sidebar: graphs, prompts, AI Context, credentials, diagrams",
       light: state.mode === "cloud" ? "green" : "yellow",
       status:
         state.mode === "cloud"
@@ -1369,6 +1391,15 @@ function statusRows(): StatusRow[] {
       servedBy: servedByLabel(app),
     }
   );
+  const drawing = diagramStatus();
+  // A window from before 1.5.0 that owns the gateway knows no diagrams, and tells no version.
+  const isOldOwner = app?.role === "follower" && app.peer !== undefined && !app.peer.version;
+  rows.push({
+    service: "MCP anamnesis-diagram",
+    light: appState.light === "green" && (isOldOwner || !drawing.isFine) ? "yellow" : appState.light,
+    status: isOldOwner ? "Another window still runs an older version of this extension: reload all windows" : appState.light === "green" ? drawing.text : appState.status,
+    servedBy: servedByLabel(app),
+  });
   const shared = gatewayHealth?.shared;
   const sharedState = gatewayState(shared);
   rows.push({
@@ -1401,8 +1432,7 @@ function statusTooltip(): vscode.MarkdownString {
 /** Data for the Account view (same sources as the status bar). */
 function accountSnapshot(): AccountSnapshot {
   const state = getModeState();
-  const c = localCounts();
-  const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
+  const pending = localPendingCount();
   const u = state.user;
   const fullName = u ? [u.firstName, u.lastName].filter(Boolean).join(" ").trim() : "";
   let host = config().serverUrl;
@@ -1447,8 +1477,7 @@ function updateStatus(): void {
     statusItem.text = "$(cloud) Anamnesis Cloud";
     paint(statusItem, "green");
   } else {
-    const c = localCounts();
-    const pending = c.graphs + c.prompts + c.aiContexts + c.credentials;
+    const pending = localPendingCount();
     statusItem.text = `$(device-desktop) Anamnesis: Local${pending ? ` (${pending})` : ""}`;
     paint(statusItem, state.reason === "auth-failed" ? "red" : "yellow");
   }
@@ -1520,6 +1549,7 @@ const CONFLICT_LABEL: Record<ConflictKind, string> = {
   graph: "Knowledge graph",
   aiContext: "AI Context",
   credentials: "Credential set",
+  diagram: "Diagram",
 };
 
 /**
@@ -1530,6 +1560,11 @@ async function runSync(manual: boolean): Promise<boolean> {
   if (syncing || localStoreEmpty()) {
     return false;
   }
+  if (!manual && localPendingCount() === localCounts().diagrams) {
+    // Nothing to do, and nothing to tell, while the server does not store diagrams.
+    await fetchDiagrams().catch(() => undefined);
+    if (!diagramsSupported() || syncing) return false;
+  }
   syncing = true;
   updateStatus();
   try {
@@ -1538,10 +1573,11 @@ async function runSync(manual: boolean): Promise<boolean> {
       (progress) =>
         syncLocalToCloud({
           progress: (message) => progress.report({ message }),
+          diagramUploaded: (from, to) => announce({ id: from, kind: "uploaded", to }),
           askConflict: async (kind, name, renamedTo) => {
             const pick = await vscode.window.showQuickPick(
               [
-                kind === "aiContext"
+                kind === "aiContext" || kind === "diagram"
                   ? {
                       label: "Add as new cloud versions",
                       description: "The local versions become the newest cloud versions (older ones stay in history)",

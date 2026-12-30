@@ -15,7 +15,8 @@ Works in **VS Code** and **Cursor**, online with [Anamnesis Cloud](https://anamn
 - **Resumable builds.** When the AI Context has a TODO list, the agent records its progress there, so an interrupted build picks up where it stopped.
 - **Versioned AI Context.** Every save creates a version. Compare any two side by side (text diff or rendered with Mermaid diagrams) and restore an older one. Agents merge their updates into the latest version instead of overwriting it.
 - **Knowledge graphs.** Scan a workspace into one graph of code, config, build and documentation (TypeScript, Java, Maven, AEM, NGINX, Apache, Bash, Jenkins, Markdown). Browse it as a table or an interactive graph.
-- **MCP tools and skill for your agents.** Graph queries, AI Context read/save/compare, build progress and encrypted credentials, for Copilot, Cursor's agent, Claude Code and Codex.
+- **AI Diagrams.** Ask your agent to draw an architecture, sequence or UML diagram. It opens in a tab with a full diagram editor, you both work on the same drawing, and you export it as PNG, SVG, PDF, Markdown or animation.
+- **MCP tools and skill for your agents.** Diagrams, graph queries, AI Context read/save/compare, build progress and encrypted credentials, for Copilot, Cursor's agent, Claude Code and Codex.
 - **Credentials for AI.** Encrypted key/value sets that agents use in their commands **without the values ever entering the chat**: they get a short-lived private env file, never the secrets themselves.
 - **Works offline.** Everything also works locally and uploads when Anamnesis Cloud is reachable again.
 
@@ -97,13 +98,28 @@ The **AI Context** view stores one Markdown brief per project name. It is what y
 
 Every change creates a **new version**, whether it comes from an agent (MCP), the IDE editor, the web portal or an upload of local data. Anamnesis Cloud keeps at least the newest **10** versions per project; local mode keeps 10.
 
-- Expand a record to list its versions (`v12 · 2 h ago · MCP merge · ≈12.4k`). Click one to read it.
+- The clock button of a record (**Show Version History**) lists its versions below it (`v12 · 2 h ago · MCP merge · ≈12.4k`). Click one to read it.
 - **Compare versions…** opens VS Code's side-by-side **diff editor**. **Compare rendered** shows both versions rendered (tables, Mermaid) with synced scrolling; switch either side to another version, or **Swap**.
 - **Restore** copies an older version's text into a new latest version. Nothing is deleted.
 - **Editing** starts from the version you opened. If someone saved a newer one meanwhile, you can compare it with your text or save yours as a new version anyway.
 - Agents **merge** by default: sections they send replace the sections with the same heading, new headings are added, and everything else stays. They replace the whole text only when you ask them to.
 
 The same records, versions and compare views are on the Anamnesis web portal.
+
+## AI Diagrams
+
+![A diagram drawn by an agent, open in its tab](exImages/screenshots/ai-diagrams.png)
+
+Ask your agent, for example *"Use Anamnesis to draw the architecture of this project"*. The diagram appears in the **AI Diagrams** view and opens in a tab, where you can go on by hand.
+
+- **You and your agent work on one drawing.** The tab shows an agent's change at once and lights it up; **Undo** takes it back. The agent reads your newest edits before it changes anything. When both change the diagram at the same time, the changes are joined.
+- **Point at what you mean.** **Pick element** in the bar (or a right-click → **Copy for AI** / **Copy XPath**) copies a reference to a shape or line. Paste it into the chat: *"make this one a queue"*.
+- **The bar above the diagram:** reload the diagram, reload the app, go back and forward through the versions and **Restore** one, copy a reference, and see whether everything is saved. **…** has the rest, such as **Compare with an earlier version** and **Open preview in browser**.
+- **Export** in the diagram's File menu: PNG, SVG, PDF, Markdown (text that can be imported again), JSON, and an animation of the diagram as GIF or MP4 where the IDE can make one.
+- **The view:** **+** makes an empty diagram, **Import Diagram…** in the **…** menu opens a `.json` or `.arc.md` file. A right-click renames, duplicates, moves, exports, compares and restores.
+- **Storage:** diagrams are stored in Anamnesis Cloud with their newest 30 versions, like AI Contexts. Without a connection they are kept on this machine and uploaded later.
+
+Agents write diagrams as text and the diagram app places the shapes. After each change they are told about overlaps and labels that do not fit, and they can look at a picture of the page. Agents cannot delete diagrams.
 
 ## Knowledge graphs
 
@@ -156,13 +172,13 @@ usage: set -a; . '~/.anamnesis/credentials/mailing-server.env'; set +a; <command
 ## Sidebar and Account panel
 
 - **Account** (top of the sidebar): signed-in user, API key name, cloud or local status, this IDE's MCP gateway, and **MCP Tools & Skills**, a popup listing every tool the gateway serves and the installed skills.
-- Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**.
-- **Filter** (funnel button) opens the IDE's find box inside the view, right under its title bar: matching rows are highlighted as you type, and the box's own filter toggle hides the others (set `"workbench.list.defaultFindMode": "filter"` to start in that mode). It matches row names of loaded (expanded) rows. Escape closes it.
+- Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**, **AI Diagrams**.
+- **Filter** (funnel button) opens the IDE's find box inside the view, right under its title bar: matching rows are highlighted as you type, and the box's own filter toggle hides the others in every view (set `"workbench.list.defaultFindMode": "filter"` to start in that mode). It matches row names. Escape closes it.
 - **Saved Filter…** (in the view's **…** menu) filters on names and details, including collapsed rows, shows `"text" · n of m` next to the view title and is remembered; **Clear Filter** removes it.
 
 ## AI tools: MCP servers and skill
 
-**Install MCP & Skill** (in Settings) or **Anamnesis: Enable AI Tools (MCP + Skill)** registers two local MCP servers and the Anamnesis skill for the IDE you are in, and for Claude Code when it is installed:
+**Install MCP & Skill** (in Settings) or **Anamnesis: Enable AI Tools (MCP + Skill)** registers three local MCP servers and the Anamnesis skill for the IDE you are in, and for Claude Code when it is installed:
 
 | IDE | MCP config | Skill |
 |---|---|---|
@@ -187,6 +203,18 @@ The configs hold only a local bearer token, never your Secret Key.
 
 **`anamnesis-credentials`:** `list_credential_sets` (names and metadata), `get_credentials(name)` (writes a private, expiring env file and returns its path and variable names, never the values; see [Credentials for AI](#credentials-for-ai)).
 
+**`anamnesis-diagram`** (see [AI Diagrams](#ai-diagrams)):
+
+| Tool | What it does |
+|---|---|
+| `diagram_guide(topic?)` | How to write a diagram as text, by topic |
+| `list_diagrams(project?, query?)` | The diagrams with pages, shapes, revision and last change |
+| `get_diagram(diagram, page?, detail?, elements?, revision?)` | A diagram as text, or only its outline or some elements |
+| `create_diagram(project, name, text, ops?, open?)` | A new diagram, shown in a tab |
+| `edit_diagram(diagram, baseRevision, page?, ops?, text?, name?, summary?)` | Single edits that leave the rest as it is, or a new text for a page. Refused when the diagram was changed since `baseRevision` |
+| `render_diagram(diagram, page?, theme?, elements?, maxSize?)` | A PNG picture and a list of what is hard to read |
+| `open_diagram(diagram, elements?, in?)` | Shows it in a tab, or gives the address of a read-only page on this machine for browser tools |
+
 The skill tells agents to read the latest version before saving, merge rather than overwrite, remove obsolete sections explicitly, and add **Mermaid diagrams** (architecture, sequences, data models, state machines) before saving. It recognises these requests:
 
 - *Create Anamnesis Context for the project : &lt;project path&gt; and store it against the project name = &lt;project name&gt;*
@@ -196,7 +224,7 @@ The skill tells agents to read the latest version before saving, merge rather th
 
 ### One MCP gateway per IDE
 
-Each IDE runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE always use that IDE's Anamnesis settings. Windows of the same IDE share it. Claude Code uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes over within about a second.
+Each IDE runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE always use that IDE's Anamnesis settings. Windows of the same IDE share it, so reload all of them after an update of the extension. Claude Code uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes over within about a second.
 
 ### Status bar
 
@@ -229,10 +257,11 @@ Every feature also works without Anamnesis Cloud: when no Client Id / Secret Key
 | Project Prompts | `prompts/<project>.json` (the AI-improved prompt is generated after upload) |
 | Credentials for AI | `credentials.json`, encrypted (AES-256-GCM) with a machine key in `~/.anamnesis/local.key` (0600) |
 | AI Context | `ai-context.json`, with versions in `ai-context-versions/<id>.json` (newest 10) |
+| AI Diagrams | `diagrams/<id>.json`, with their newest 30 versions |
 
-Both MCP servers keep working; agents don't need to reconnect when the mode changes. Company-shared graphs are online only.
+All MCP servers keep working; agents don't need to reconnect when the mode changes. Company-shared graphs are online only.
 
-**Automatic upload:** when the cloud is reachable with valid credentials, local data uploads on its own (graphs → AI Context → prompts → credentials; local AI Context versions upload oldest first). On a name clash you choose **Overwrite cloud** (for AI Context: **Add as new cloud versions**), **Keep both** or **Skip**. Run **Anamnesis: Upload Local Data to Cloud** to start it yourself.
+**Automatic upload:** when the cloud is reachable with valid credentials, local data uploads on its own (graphs → AI Context → diagrams → prompts → credentials; local versions upload oldest first). On a name clash you choose **Overwrite cloud** (for AI Context and diagrams: **Add as new cloud versions**), **Keep both** or **Skip**. Run **Anamnesis: Upload Local Data to Cloud** to start it yourself.
 
 The local key protects the store if the files are copied on their own; it does not protect against someone with access to your OS account.
 
@@ -327,7 +356,7 @@ For Java/Maven/AEM repos, add build output folders to `anamnesis.excludeGlobs` t
 
 ## Anamnesis Cloud
 
-Create an account at [anamnesis.cloud](https://anamnesis.cloud) to keep graphs, AI Context versions, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
+Create an account at [anamnesis.cloud](https://anamnesis.cloud) to keep graphs, AI Context versions, diagrams, prompts and credentials in the cloud and share graphs within your company. The web portal shows the same AI Context records, versions and compare views.
 
 ## About SharadTech
 
@@ -338,3 +367,5 @@ Anamnesis is a product of [SharadTech](https://sharadtech.com) (Sharad Tech Ltd.
 MIT
 
 Icons in the AI Context preview are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Screenshots show sample data.
+
+The extension contains parts by others: [resvg](https://github.com/yisibl/resvg-js) (MPL-2.0, unchanged), which draws the pictures for `render_diagram`, and the [Liberation Sans](https://github.com/liberationfonts/liberation-fonts) fonts (SIL Open Font License 1.1, text in `media/fonts`).

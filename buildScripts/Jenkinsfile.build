@@ -6,8 +6,8 @@
 //  Flow:
 //    1. Checkout codebase
 //    2. Setup Node
-//    3. Build SNAPSHOT (sanity check)
-//    4. Verify dist artifacts
+//    3. Fetch the diagram application (@sharadtech/st-tech-arc) and check it
+//    4. Build SNAPSHOT (sanity check) and verify dist artifacts
 //    5. Strip "-SNAPSHOT" from package.json / package-lock.json -> RELEASE version
 //    6. Package release VSIX
 //    7. Upload release artifacts to GitHub Releases (tag v<version>):
@@ -38,6 +38,11 @@ pipeline {
             name: 'NEXT_DEV_VERSION',
             defaultValue: '1.4.6-SNAPSHOT',
             description: 'Next development version to set in package.json AFTER the release is published to GitHub. Must end with "-SNAPSHOT".'
+        )
+        string(
+            name: 'DIAGRAM_APP_VERSION',
+            defaultValue: 'latest',
+            description: 'Release of the diagram application to bundle: latest, or a version such as 1.2.0.'
         )
     }
 
@@ -103,6 +108,23 @@ pipeline {
             }
         }
 
+        stage('Fetch Diagram App') {
+            steps {
+                script {
+                    if (!(params.DIAGRAM_APP_VERSION ==~ /latest|\d+\.\d+\.\d+/)) {
+                        error "DIAGRAM_APP_VERSION '${params.DIAGRAM_APP_VERSION}' must be 'latest' or a version such as 1.2.0."
+                    }
+                }
+                withCredentials([string(credentialsId: 'Diagram-App-Registry', variable: 'DIAGRAM_APP_REGISTRY')]) {
+                    sh 'node scripts/fetch-diagram-app.mjs'
+                }
+                script {
+                    env.DIAGRAM_APP_BUNDLED = readJSON(file: 'vendor/diagram-app/manifest.json').version
+                    echo "Diagram application: ${env.DIAGRAM_APP_BUNDLED}"
+                }
+            }
+        }
+
         stage('Build SNAPSHOT') {
             steps {
                 script {
@@ -150,7 +172,7 @@ pipeline {
                     env.VSIX_VSCODE_FILE  = "${env.EXTENSION_NAME}-${releaseVersion}-vscode-marketplace.vsix"
                     env.VSIX_OPENVSX_FILE = "${env.EXTENSION_NAME}-${releaseVersion}-open-vsx.vsix"
 
-                    currentBuild.displayName = "#${env.BUILD_NUMBER} • ${releaseVersion}"
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} • ${releaseVersion} (diagrams ${env.DIAGRAM_APP_BUNDLED})"
 
                     sh "npm version ${releaseVersion} --no-git-tag-version --allow-same-version"
                     echo "package.json version set to RELEASE: ${releaseVersion}"
@@ -165,6 +187,8 @@ pipeline {
 .tools/**
 node_modules/**
 src/**
+scripts/**
+vendor/**
 package-lock.json
 tsconfig.json
 esbuild.js
@@ -198,6 +222,15 @@ test/**
                     if (!fileExists(env.VSIX_FILE)) {
                         error "Release package did not produce ${env.VSIX_FILE}."
                     }
+
+                    sh '''
+                        set -eu
+                        FOUND="$(python3 -c 'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read("extension/dist/diagram-app/manifest.json"))["version"])' "${VSIX_FILE}")"
+                        if [ "${FOUND}" != "${DIAGRAM_APP_BUNDLED}" ]; then
+                            echo "The VSIX holds the diagram application '${FOUND}', not '${DIAGRAM_APP_BUNDLED}'."
+                            exit 1
+                        fi
+                    '''
 
                     def vsixSizeBytes = sh(
                         script: "stat -c%s '${env.VSIX_FILE}'",
@@ -311,7 +344,7 @@ print(f"Creating or locating GitHub release {tag} ...")
 create_payload = {
     "tag_name": tag,
     "name": version,
-    "body": f"Anamnesis VS Code Extension {version}",
+    "body": f"Anamnesis VS Code Extension {version}, with diagram application {os.environ['DIAGRAM_APP_BUNDLED']}",
     "draft": False,
     "prerelease": False,
     "generate_release_notes": True,
@@ -419,6 +452,7 @@ PY
                 echo "==============================================================="
                 echo " Build & Release job completed successfully."
                 echo "   Released version : ${env.RELEASE_VERSION}"
+                echo "   Diagram app      : ${env.DIAGRAM_APP_BUNDLED}"
                 echo "   GitHub release   : https://github.com/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/releases/tag/${env.GIT_TAG}"
                 echo "   Artifacts        : ${env.VSIX_FILE}"
                 echo "                      ${env.VSIX_VSCODE_FILE}"

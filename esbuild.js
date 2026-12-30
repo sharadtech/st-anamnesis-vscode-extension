@@ -36,6 +36,25 @@ function copyWasmAssets() {
   console.log("[esbuild] copied tree-sitter WASM assets to dist/wasm/");
 }
 
+/** The diagram application (scripts/fetch-diagram-app.mjs) and what draws its pictures. */
+function copyDiagramApp() {
+  const from = path.join(__dirname, "vendor", "diagram-app");
+  if (!fs.existsSync(path.join(from, "manifest.json"))) {
+    throw new Error(
+      'vendor/diagram-app is missing. Run "npm run fetch:diagram" first (or DIAGRAM_APP_DIR=<folder of a local build> npm run fetch:diagram).'
+    );
+  }
+  const to = path.join(__dirname, "dist", "diagram-app");
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.cpSync(from, to, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, "node_modules", "@resvg", "resvg-wasm", "index_bg.wasm"),
+    path.join(__dirname, "dist", "wasm", "resvg.wasm")
+  );
+  const { version } = JSON.parse(fs.readFileSync(path.join(from, "manifest.json"), "utf8"));
+  console.log(`[esbuild] copied diagram application ${version} to dist/diagram-app/`);
+}
+
 /** @type {import('esbuild').BuildOptions} */
 const extensionOptions = {
   entryPoints: ["src/extension.ts"],
@@ -65,10 +84,12 @@ async function main() {
     const ctx = await esbuild.context(extensionOptions);
     await ctx.watch();
     copyWasmAssets();
+    copyDiagramApp();
     console.log("[esbuild] watching src/extension.ts");
   } else {
     await esbuild.build(extensionOptions);
     copyWasmAssets();
+    copyDiagramApp();
     console.log("[esbuild] built dist/extension.js");
   }
 }

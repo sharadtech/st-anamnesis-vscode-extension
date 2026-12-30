@@ -21,6 +21,11 @@ export class FakeCloud {
   /** Bodies of AI Context saves, for assertions. */
   aiContextBodies: any[] = [];
   credentials: any[] = [];
+  diagrams: any[] = [];
+  /** All kept (the real server keeps 30, and makes one of saves by hand that follow each other). */
+  diagramVersions: any[] = [];
+  /** false = behave like a server from before diagrams. */
+  diagramSupport = true;
   /** Request paths (method + path) that should answer HTTP 500 once. */
   failOnce = new Set<string>();
   /** Bodies of created prompts, for assertions. */
@@ -180,6 +185,59 @@ export class FakeCloud {
         }
         if (req.method === "GET") return send(200, hit);
       }
+    }
+    // diagrams (same rules as st-ck-server)
+    if (parts[0] === "diagrams" && this.diagramSupport) {
+      const counts = (document: string) => {
+        const { pages } = JSON.parse(document).document;
+        const sum = (key: string) => pages.reduce((n: number, page: any) => n + Object.keys(page[key]).length, 0);
+        return { pages: pages.length, shapes: sum("nodes"), lines: sum("connectors"), size: document.length };
+      };
+      const without = ({ document, ...row }: any) => row;
+      const taken = (b: any, except?: string) =>
+        this.diagrams.find((d) => d._id !== except && d.projectName.toLowerCase() === b.projectName.toLowerCase() && d.name.toLowerCase() === b.name.toLowerCase());
+      const nameConflict = (d: any) => send(409, "name taken", { reason: "name", id: d._id, projectName: d.projectName, name: d.name, latestRevision: d.revision });
+      const store = (row: any, b: any, source: string) => {
+        Object.assign(row, { document: b.document, ...counts(b.document), revision: (row.revision ?? 0) + 1, updatedSource: source });
+        this.diagramVersions.unshift({ diagramId: row._id, ...row, source, changeSummary: b.changeSummary ?? "", createdAt: now });
+      };
+      if (parts.length === 1) {
+        if (req.method === "GET") return send(200, this.diagrams.map(without));
+        const other = taken(body);
+        if (other) return nameConflict(other);
+        const row: any = { _id: randomUUID(), projectName: body.projectName, name: body.name, appVersion: body.appVersion, createdAt: now, updatedAt: now };
+        store(row, body, body.source ?? "ide");
+        this.diagrams.push(row);
+        return send(200, { ...without(row), saveStatus: "created" });
+      }
+      const row = this.diagrams.find((d) => d._id === parts[1]);
+      if (!row) return send(404, "Diagram not found");
+      if (parts.length === 2 && req.method === "GET") {
+        return send(200, url.searchParams.get("ifRevision") === String(row.revision) ? { ...without(row), unchanged: true } : row);
+      }
+      if (parts.length === 2 && req.method === "DELETE") {
+        this.diagrams = this.diagrams.filter((d) => d !== row);
+        return send(200, { deleted: true });
+      }
+      if (parts.length === 2) {
+        const names = { projectName: body.projectName ?? row.projectName, name: body.name ?? row.name };
+        const other = taken(names, row._id);
+        if (other) return nameConflict(other);
+        if (body.document !== undefined && body.baseRevision !== row.revision) {
+          return send(409, "changed meanwhile", { reason: "revision", id: row._id, latestRevision: row.revision, updatedSource: row.updatedSource });
+        }
+        Object.assign(row, names, { updatedAt: now });
+        const isChanged = body.document !== undefined && body.document !== row.document;
+        if (isChanged) store(row, body, body.source ?? "ide");
+        return send(200, { ...without(row), saveStatus: isChanged ? "saved" : "unchanged" });
+      }
+      const versions = this.diagramVersions.filter((v) => v.diagramId === row._id);
+      if (parts.length === 3) return send(200, { latestRevision: row.revision, versionsKept: 30, versions: versions.map(without) });
+      const version = versions.find((v) => v.revision === Number(parts[3]));
+      if (!version) return send(404, "Revision not available");
+      if (parts.length === 4) return send(200, version);
+      store(row, { document: version.document, changeSummary: `Restored from revision ${parts[3]}` }, "restore");
+      return send(200, { ...without(row), saveStatus: "saved" });
     }
     // credentials
     if (parts[0] === "credentials") {

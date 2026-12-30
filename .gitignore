@@ -148,3 +148,6 @@ vite.config.ts.timestamp-*
 .DS_Store
 # Planning notes (local only, never published)
 .cursor/plans/
+
+# Diagram application, fetched by scripts/fetch-diagram-app.mjs
+vendor/

@@ -59,15 +59,15 @@ function codexModels(): { models: CodexModel[]; model?: string; effort?: string 
 
 export const CODEX_MCP_TOKEN_ENV = "ANAMNESIS_MCP_TOKEN";
 
-/** CLI arguments (exported for tests). `mcpUrl`: the Anamnesis gateway to add for this session. */
-export function codexArgs(s: HarnessSettings, mcpUrl?: string): string[] {
+/** CLI arguments (exported for tests). `servers`: addresses of the Anamnesis gateway to add for this session, by name. */
+export function codexArgs(s: HarnessSettings, servers: Record<string, string> = {}): string[] {
   const args: string[] = [];
-  if (mcpUrl) {
+  for (const [name, url] of Object.entries(servers)) {
     args.push(
       "-c",
-      `mcp_servers.anamnesis.url=${JSON.stringify(mcpUrl)}`,
+      `mcp_servers.${name}.url=${JSON.stringify(url)}`,
       "-c",
-      `mcp_servers.anamnesis.bearer_token_env_var=${JSON.stringify(CODEX_MCP_TOKEN_ENV)}`
+      `mcp_servers.${name}.bearer_token_env_var=${JSON.stringify(CODEX_MCP_TOKEN_ENV)}`
     );
   }
   const model = str(s.model);
@@ -138,7 +138,7 @@ export const codex: HarnessAdapter = {
       name: `Codex · ${name}`,
       cwd: req.workspaceFolder,
       cliPath: cli,
-      args: codexArgs(req.settings, mcp?.graphUrl),
+      args: codexArgs(req.settings, mcp && { anamnesis: mcp.graphUrl, "anamnesis-diagram": mcp.diagramUrl }),
       env: mcp ? { [CODEX_MCP_TOKEN_ENV]: mcp.token } : undefined,
       text: req.prompt,
       paste: trusted,

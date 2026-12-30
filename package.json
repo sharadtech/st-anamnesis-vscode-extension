@@ -1,8 +1,8 @@
 {
   "name": "anamnesis",
   "displayName": "Anamnesis Cloud",
-  "description": "Interactive Anamnesis knowledge graphs, prompts, credentials, and AI Context for AI-assisted coding.",
-  "version": "1.4.22-SNAPSHOT",
+  "description": "Interactive Anamnesis knowledge graphs, AI Context, AI diagrams, prompts, and credentials for AI-assisted coding.",
+  "version": "1.5.0-SNAPSHOT",
   "publisher": "sharadtech",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -22,6 +22,8 @@
     "visualization",
     "navigation",
     "graphify",
+    "diagram",
+    "architecture",
     "cloud"
   ],
   "galleryBanner": {
@@ -41,6 +43,8 @@
     "onView:anamnesis.projectPrompts",
     "onView:anamnesis.aiCredentials",
     "onView:anamnesis.aiContext",
+    "onView:anamnesis.aiDiagrams",
+    "onWebviewPanel:anamnesis.diagram",
     "onCommand:anamnesis.createGraph",
     "onCommand:anamnesis.viewGraph",
     "onCommand:anamnesis.viewPrompts"
@@ -79,6 +83,10 @@
         {
           "id": "anamnesis.aiContext",
           "name": "AI Context"
+        },
+        {
+          "id": "anamnesis.aiDiagrams",
+          "name": "AI Diagrams"
         }
       ]
     },
@@ -292,7 +300,7 @@
       },
       {
         "command": "anamnesis.showAiContextHistory",
-        "title": "Anamnesis: Show AI Context History",
+        "title": "Anamnesis: Show Version History",
         "icon": "$(history)"
       },
       {
@@ -343,6 +351,98 @@
         "command": "anamnesis.deleteExportedCredentials",
         "title": "Anamnesis: Delete Exported Credentials Now",
         "icon": "$(trash)"
+      },
+      {
+        "command": "anamnesis.newDiagram",
+        "title": "Anamnesis: New Diagram…",
+        "icon": "$(add)"
+      },
+      {
+        "command": "anamnesis.importDiagram",
+        "title": "Anamnesis: Import Diagram…",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "anamnesis.refreshAiDiagrams",
+        "title": "Anamnesis: Refresh AI Diagrams",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "anamnesis.filterAiDiagrams",
+        "title": "Anamnesis: Filter AI Diagrams (find box)",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "anamnesis.savedFilterAiDiagrams",
+        "title": "Anamnesis: Saved Filter for AI Diagrams…",
+        "icon": "$(list-filter)"
+      },
+      {
+        "command": "anamnesis.clearFilterAiDiagrams",
+        "title": "Anamnesis: Clear AI Diagrams Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "anamnesis.openDiagram",
+        "title": "Anamnesis: Open Diagram"
+      },
+      {
+        "command": "anamnesis.copyDiagramName",
+        "title": "Anamnesis: Copy Diagram Name for AI",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "anamnesis.renameDiagram",
+        "title": "Anamnesis: Rename Diagram…",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "anamnesis.duplicateDiagram",
+        "title": "Anamnesis: Duplicate Diagram…",
+        "icon": "$(files)"
+      },
+      {
+        "command": "anamnesis.moveDiagram",
+        "title": "Anamnesis: Move Diagram to Project…",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "anamnesis.exportDiagram",
+        "title": "Anamnesis: Export Diagram as Markdown or JSON…",
+        "icon": "$(export)"
+      },
+      {
+        "command": "anamnesis.compareDiagram",
+        "title": "Anamnesis: Compare Diagram with an Earlier Version…",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "anamnesis.restoreDiagram",
+        "title": "Anamnesis: Restore an Earlier Version of a Diagram…",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "anamnesis.deleteDiagram",
+        "title": "Anamnesis: Delete Diagram",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "anamnesis.reloadDiagram",
+        "title": "Anamnesis: Reload Diagram",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "anamnesis.reloadDiagramApp",
+        "title": "Anamnesis: Reload Diagram App",
+        "icon": "$(browser)"
+      },
+      {
+        "command": "anamnesis.diagramActions",
+        "title": "Anamnesis: Diagram Actions…"
+      },
+      {
+        "command": "anamnesis.copyDiagramExample",
+        "title": "Anamnesis: Copy Diagram Example for AI"
       }
     ],
     "menus": {
@@ -476,6 +576,36 @@
           "command": "anamnesis.checkConnection",
           "when": "view == anamnesis.account",
           "group": "navigation@2"
+        },
+        {
+          "command": "anamnesis.filterAiDiagrams",
+          "when": "view == anamnesis.aiDiagrams",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.clearFilterAiDiagrams",
+          "when": "view == anamnesis.aiDiagrams && anamnesis.filter.aiDiagrams",
+          "group": "navigation@0"
+        },
+        {
+          "command": "anamnesis.newDiagram",
+          "when": "view == anamnesis.aiDiagrams",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anamnesis.refreshAiDiagrams",
+          "when": "view == anamnesis.aiDiagrams",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anamnesis.importDiagram",
+          "when": "view == anamnesis.aiDiagrams",
+          "group": "1_import@1"
+        },
+        {
+          "command": "anamnesis.savedFilterAiDiagrams",
+          "when": "view == anamnesis.aiDiagrams",
+          "group": "9_filter@1"
         }
       ],
       "view/item/context": [
@@ -545,9 +675,14 @@
           "group": "inline@2"
         },
         {
-          "command": "anamnesis.deleteAiContext",
+          "command": "anamnesis.showAiContextHistory",
           "when": "view == anamnesis.aiContext && viewItem == aiContext",
           "group": "inline@3"
+        },
+        {
+          "command": "anamnesis.deleteAiContext",
+          "when": "view == anamnesis.aiContext && viewItem == aiContext",
+          "group": "inline@4"
         },
         {
           "command": "anamnesis.compareAiContextVersions",
@@ -618,6 +753,51 @@
           "command": "anamnesis.buildAiContext",
           "when": "view == anamnesis.aiContext && viewItem == aiContext",
           "group": "inline@0"
+        },
+        {
+          "command": "anamnesis.copyDiagramName",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "inline@1"
+        },
+        {
+          "command": "anamnesis.deleteDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "inline@2"
+        },
+        {
+          "command": "anamnesis.renameDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "anamnesis.duplicateDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "anamnesis.moveDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "anamnesis.exportDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "2_export@1"
+        },
+        {
+          "command": "anamnesis.compareDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "3_versions@1"
+        },
+        {
+          "command": "anamnesis.restoreDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "3_versions@2"
+        },
+        {
+          "command": "anamnesis.deleteDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
+          "group": "9_delete@1"
         }
       ],
       "explorer/context": [
@@ -653,6 +833,34 @@
         {
           "command": "anamnesis.buildAiContext",
           "when": "false"
+        },
+        {
+          "command": "anamnesis.reloadDiagram",
+          "when": "activeWebviewPanelId == 'anamnesis.diagram'"
+        },
+        {
+          "command": "anamnesis.reloadDiagramApp",
+          "when": "activeWebviewPanelId == 'anamnesis.diagram'"
+        },
+        {
+          "command": "anamnesis.diagramActions",
+          "when": "activeWebviewPanelId == 'anamnesis.diagram'"
+        },
+        {
+          "command": "anamnesis.copyDiagramExample",
+          "when": "false"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "anamnesis.reloadDiagram",
+          "when": "activeWebviewPanelId == 'anamnesis.diagram'",
+          "group": "1_diagram@1"
+        },
+        {
+          "command": "anamnesis.reloadDiagramApp",
+          "when": "activeWebviewPanelId == 'anamnesis.diagram'",
+          "group": "1_diagram@2"
         }
       ]
     },
@@ -841,6 +1049,7 @@
     "zod": "^3.25.76"
   },
   "scripts": {
+    "fetch:diagram": "node scripts/fetch-diagram-app.mjs",
     "build": "node esbuild.js",
     "package": "node esbuild.js --production && vsce package --no-yarn",
     "publish:marketplace": "set -a && [ -f .env.local ] && . ./.env.local; set +a && npm run package && vsce publish --no-yarn",
@@ -850,6 +1059,7 @@
     "install-vscode:mac": "npm run build && npm run package && code --uninstall-extension sharadtech.anamnesis 2>/dev/null || true && code --install-extension ./anamnesis-$(node -p \"require('./package.json').version\").vsix"
   },
   "devDependencies": {
+    "@resvg/resvg-wasm": "2.6.2",
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^3.0.0",

@@ -123,7 +123,7 @@ test("offline: build up local data, including name clashes with the cloud", asyn
     cipher: encryptCredentialSet([{ key: "TOKEN", type: "password", value: "t0k" }], ctx),
   });
   await api.setCredentialSetLocked(fresh._id, true);
-  assert.deepEqual(local.counts(), { graphs: 2, prompts: 2, aiContexts: 2, credentials: 2 });
+  assert.deepEqual(local.counts(), { graphs: 2, prompts: 2, aiContexts: 2, credentials: 2, diagrams: 0 });
   // Local credential blobs never hold plaintext.
   assert.ok(!fs.readFileSync(path.join(local.localRoot(), "credentials.json"), "utf-8").includes("local-prod"));
 });
@@ -166,7 +166,7 @@ test("sync: uploads, asks per conflict, deletes only what the server confirmed",
   assert.equal(cloud.credentials.find((r) => r._id === "cred-1").keyCount, 1);
 
   // local store keeps only the skipped + failed items
-  assert.deepEqual(local.counts(), { graphs: 0, prompts: 1, aiContexts: 0, credentials: 1 });
+  assert.deepEqual(local.counts(), { graphs: 0, prompts: 1, aiContexts: 0, credentials: 1, diagrams: 0 });
   assert.equal(local.listPrompts("fresh")[0].title, "p2");
   assert.ok(fs.existsSync(path.join(os.homedir(), ".anamnesis", "local.key")), "key kept while a local set remains");
 });

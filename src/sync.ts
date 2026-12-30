@@ -2,7 +2,7 @@
  * Uploads everything in the local store to Anamnesis Cloud once it is
  * reachable, then deletes each local item as soon as the server confirms it.
  *
- * Order: graphs -> AI Context -> prompts -> credentials, so a project exists
+ * Order: graphs -> AI Context -> diagrams -> prompts -> credentials, so a project exists
  * before its prompts arrive. Name clashes with existing cloud items are
  * resolved by asking the user (overwrite / keep both / skip). Skipped and
  * failed items stay local and are retried on the next sync.
@@ -11,15 +11,18 @@ import * as fs from "fs";
 import * as path from "path";
 import * as cloud from "./cloudApi";
 import * as local from "./localStore";
+import * as localDiagrams from "./diagram/localDiagrams";
 import { deleteLocalKey, reencryptFor } from "./credentialsCrypto";
 
-export type ConflictKind = "graph" | "aiContext" | "credentials";
+export type ConflictKind = "graph" | "aiContext" | "credentials" | "diagram";
 export type ConflictChoice = "overwrite" | "rename" | "skip";
 
 export interface SyncUi {
   /** Ask how to resolve a name clash. Returning "skip" keeps the item local. */
   askConflict(kind: ConflictKind, name: string, renamedTo: string): Promise<ConflictChoice>;
   progress(message: string): void;
+  /** A diagram has a new id now that it is in the cloud, so an open tab can follow it. */
+  diagramUploaded?(localId: string, cloudId: string): void;
 }
 
 export interface SyncResult {
@@ -161,6 +164,56 @@ export async function syncLocalToCloud(ui: SyncUi): Promise<SyncResult | undefin
             });
           }
           local.deleteAiContext(row._id);
+        });
+      }
+    }
+
+    // ---- diagrams
+    const diagrams = localDiagrams.listDiagrams();
+    // A server from before diagrams answers 404: they stay here and are tried again with the next upload.
+    const cloudDiagrams = diagrams.length
+      ? await cloud.fetchDiagrams().catch((err) => {
+          if (cloud.isApiStatus(err, 404)) return undefined;
+          throw err;
+        })
+      : [];
+    if (diagrams.length && cloudDiagrams) {
+      ui.progress(`Uploading ${diagrams.length} diagram(s)…`);
+      for (const row of diagrams) {
+        const label = `${row.projectName} / ${row.name}`;
+        const existing = cloudDiagrams.find((r) => lc(r.projectName) === lc(row.projectName) && lc(r.name) === lc(row.name));
+        let choice: ConflictChoice | undefined;
+        if (existing) {
+          choice = await ui.askConflict("diagram", label, `${row.projectName} / ${renamed(row.name)}`);
+          if (choice === "skip") {
+            result.skipped++;
+            continue;
+          }
+        }
+        await attempt(`Diagram "${label}"`, async () => {
+          // The versions of this machine go on top of those in the cloud, oldest first.
+          const versions = localDiagrams.listVersions(row._id).versions.map((v) => localDiagrams.getVersion(row._id, v.revision)).reverse();
+          const about = (v: (typeof versions)[number]) => ({
+            document: v.document,
+            source: "sync" as const,
+            changeSummary: v.changeSummary || `Uploaded from this machine (local revision ${v.revision})`,
+            appVersion: row.appVersion,
+          });
+          let target = existing && choice === "overwrite" ? { _id: existing._id, revision: existing.revision } : undefined;
+          const isNew = !target;
+          try {
+            for (const version of versions) {
+              target = target
+                ? await cloud.updateDiagram(target._id, { ...about(version), baseRevision: target.revision })
+                : await cloud.createDiagram({ ...about(version), projectName: row.projectName, name: choice === "rename" ? renamed(row.name) : row.name });
+            }
+          } catch (err) {
+            // A diagram that is only half there would ask about its name the next time.
+            if (isNew && target) await cloud.deleteDiagram(target._id).catch(() => undefined);
+            throw err;
+          }
+          if (target) ui.diagramUploaded?.(row._id, target._id);
+          localDiagrams.deleteDiagram(row._id);
         });
       }
     }

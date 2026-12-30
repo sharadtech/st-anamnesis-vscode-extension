@@ -30,6 +30,7 @@ import type {
  *     ai-context.json           { rows: AiContextRow[] }   (latest text + version)
  *     ai-context-versions/<id>.json { rows: LocalAiContextVersion[] }  (newest 10 snapshots)
  *     credentials.json          { rows: CredentialSetDetail[] }  (cipher encrypted with the local key)
+ *     diagrams/<id>.json        one diagram with its versions (diagram/localDiagrams.ts)
  *
  * Directories are 0700 and files 0600. Writes are atomic (temp + rename) and
  * read-modify-write cycles hold a short cross-process lock.
@@ -60,6 +61,7 @@ const graphsDir = () => path.join(localRoot(), "graphs");
 const promptsDir = () => path.join(localRoot(), "prompts");
 const aiContextFile = () => path.join(localRoot(), "ai-context.json");
 const aiContextVersionsDir = () => path.join(localRoot(), "ai-context-versions");
+export const localDiagramsDir = () => path.join(localRoot(), "diagrams");
 const credentialsFile = () => path.join(localRoot(), "credentials.json");
 
 const fileFor = (dir: string, name: string) => path.join(dir, `${encodeURIComponent(name)}.json`);
@@ -69,7 +71,7 @@ function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
-function readJson<T>(file: string, fallback: T): T {
+export function readJson<T>(file: string, fallback: T): T {
   try {
     return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
   } catch {
@@ -77,14 +79,14 @@ function readJson<T>(file: string, fallback: T): T {
   }
 }
 
-function writeJsonAtomic(file: string, value: unknown): void {
+export function writeJsonAtomic(file: string, value: unknown): void {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 
-function removeFile(file: string): boolean {
+export function removeFile(file: string): boolean {
   try {
     fs.unlinkSync(file);
     return true;
@@ -93,7 +95,7 @@ function removeFile(file: string): boolean {
   }
 }
 
-function listJson(dir: string): string[] {
+export function listJson(dir: string): string[] {
   try {
     return fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f));
   } catch {
@@ -109,7 +111,7 @@ function sleepSync(ms: number): void {
 }
 
 /** Cross-process mutex (mkdir is atomic) around a read-modify-write. */
-function withLock<T>(fn: () => T): T {
+export function withLock<T>(fn: () => T): T {
   ensureDir(localRoot());
   const lock = path.join(localRoot(), ".lock");
   const deadline = Date.now() + LOCK_WAIT_MS;
@@ -140,7 +142,7 @@ function withLock<T>(fn: () => T): T {
 }
 
 const now = () => new Date().toISOString();
-const newId = () => `${LOCAL_ID_PREFIX}${randomUUID()}`;
+export const newId = () => `${LOCAL_ID_PREFIX}${randomUUID()}`;
 
 // ---------------------------------------------------------------- graphs
 
@@ -730,6 +732,7 @@ export interface LocalCounts {
   prompts: number;
   aiContexts: number;
   credentials: number;
+  diagrams: number;
 }
 
 export function counts(): LocalCounts {
@@ -738,10 +741,15 @@ export function counts(): LocalCounts {
     prompts: listPromptProjects().reduce((n, p) => n + listPrompts(p).length, 0),
     aiContexts: listAiContexts().length,
     credentials: listCredentialSets().length,
+    diagrams: listJson(localDiagramsDir()).length,
   };
 }
 
+/** Everything that waits for its upload. */
+export function pendingCount(): number {
+  return Object.values(counts()).reduce((sum, n) => sum + n, 0);
+}
+
 export function isEmpty(): boolean {
-  const c = counts();
-  return c.graphs + c.prompts + c.aiContexts + c.credentials === 0;
+  return pendingCount() === 0;
 }

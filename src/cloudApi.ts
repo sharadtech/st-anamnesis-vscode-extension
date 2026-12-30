@@ -620,6 +620,107 @@ export async function deleteAiContext(id: string): Promise<{ deleted: boolean }>
   );
 }
 
+// ---------------------------------------------------------------- diagrams
+
+/** Who made a state of a diagram: an agent, the user in a tab, an upload, or the return to an older state. */
+export type DiagramSource = "mcp" | "ide" | "sync" | "restore" | "portal";
+
+export interface DiagramCounts {
+  pages: number;
+  shapes: number;
+  lines: number;
+  /** Bytes of the stored document. */
+  size: number;
+}
+
+export interface DiagramRow extends DiagramCounts {
+  _id: string;
+  projectName: string;
+  name: string;
+  /** Goes up by one with every change of the drawing. */
+  revision: number;
+  appVersion?: string;
+  updatedSource?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DiagramDetail extends DiagramRow {
+  /** The saved file of the diagram application, as JSON text. */
+  document: string;
+}
+
+export interface DiagramVersionMeta extends DiagramCounts {
+  revision: number;
+  name: string;
+  source: string;
+  changeSummary?: string;
+  createdAt?: string;
+}
+
+export interface DiagramVersionList {
+  latestRevision: number;
+  versionsKept: number;
+  versions: DiagramVersionMeta[];
+}
+
+export interface DiagramCreateBody {
+  projectName: string;
+  name: string;
+  document: string;
+  source?: DiagramSource;
+  changeSummary?: string;
+  appVersion?: string;
+}
+
+export interface DiagramSaveBody extends Partial<DiagramCreateBody> {
+  /** The revision that the change was made on. Needed with a document: an older one than the newest gives 409. */
+  baseRevision?: number;
+}
+
+export interface DiagramSaveResult extends DiagramRow {
+  saveStatus?: "created" | "saved" | "unchanged";
+}
+
+/** Data of a 409: somebody else saved first, or another diagram has that name. */
+export type DiagramConflict =
+  | { reason: "revision"; id: string; latestRevision: number; updatedSource?: string }
+  | { reason: "name"; id: string; projectName: string; name: string };
+
+export const diagramConflictOf = (err: unknown): DiagramConflict | undefined => {
+  const data = isApiStatus(err, 409) ? (err.data as Partial<DiagramConflict> | undefined) : undefined;
+  return data?.reason === "revision" || data?.reason === "name" ? (data as DiagramConflict) : undefined;
+};
+
+const DIAGRAMS = `/anamnesis-vscode-ext/diagrams`;
+const diagramPath = (id: string) => `${DIAGRAMS}/${encodeURIComponent(id)}`;
+
+export async function fetchDiagrams(): Promise<DiagramRow[]> {
+  const rows = await fetchJson<DiagramRow[]>(DIAGRAMS);
+  return Array.isArray(rows) ? rows : [];
+}
+
+export const fetchDiagram = (id: string): Promise<DiagramDetail> => fetchJson<DiagramDetail>(diagramPath(id));
+
+/** The diagram, or only its row when nothing is newer than `revision`. */
+export const fetchDiagramIfNewer = (id: string, revision: number): Promise<DiagramRow & { unchanged?: true; document?: string }> =>
+  fetchJson(`${diagramPath(id)}?ifRevision=${revision}`);
+
+export const createDiagram = (body: DiagramCreateBody): Promise<DiagramSaveResult> => fetchWithMethod(DIAGRAMS, "POST", body);
+
+export const updateDiagram = (id: string, body: DiagramSaveBody): Promise<DiagramSaveResult> =>
+  fetchWithMethod(diagramPath(id), "PUT", body);
+
+export const deleteDiagram = (id: string): Promise<{ deleted: boolean }> => fetchWithMethod(diagramPath(id), "DELETE");
+
+export const fetchDiagramVersions = (id: string): Promise<DiagramVersionList> => fetchJson(`${diagramPath(id)}/versions`);
+
+export const fetchDiagramVersion = (id: string, revision: number): Promise<DiagramVersionMeta & { document: string }> =>
+  fetchJson(`${diagramPath(id)}/versions/${revision}`);
+
+export const restoreDiagramVersion = (id: string, revision: number): Promise<DiagramSaveResult> =>
+  fetchWithMethod(`${diagramPath(id)}/versions/${revision}/restore`, "POST", {});
+
 interface ApiEnvelopeAuth {
   status?: number;
   message?: string;

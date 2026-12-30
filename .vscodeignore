@@ -2,6 +2,8 @@
 .tools/**
 node_modules/**
 src/**
+scripts/**
+vendor/**
 package-lock.json
 tsconfig.json
 esbuild.js

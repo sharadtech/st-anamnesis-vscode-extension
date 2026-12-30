@@ -13,17 +13,64 @@ class EventEmitter {
   dispose() { this.listeners = []; }
 }
 
+class TreeItem {
+  constructor(label, collapsibleState = 0) { this.label = label; this.collapsibleState = collapsibleState; }
+}
+class ThemeIcon { constructor(id, color) { this.id = id; this.color = color; } }
+class ThemeColor { constructor(id) { this.id = id; } }
+class MarkdownString { constructor(value = "") { this.value = value; } }
+
+/** Records what the code shows, and lets a test choose the answers: globalThis.__anamnesisUi. */
+const ui = (globalThis.__anamnesisUi = globalThis.__anamnesisUi || { messages: [], answers: {}, clipboard: "" });
+const say = (text) => (ui.messages.push(text), Promise.resolve(undefined));
+const none = () => ({ dispose() {} });
+class Uri {
+  constructor(fsPath) { this.fsPath = fsPath; this.scheme = "file"; }
+  static file(p) { return new Uri(p); }
+  static parse(p) { return new Uri(p); }
+  static joinPath(base, ...parts) { return new Uri(require("path").join(base.fsPath, ...parts)); }
+  toString() { return this.fsPath; }
+}
+
 module.exports = {
+  Uri,
+  ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
+  ViewColumn: { Active: -1, Beside: -2 },
+  TabInputWebview: class TabInputWebview {},
   EventEmitter,
+  TreeItem,
+  ThemeIcon,
+  ThemeColor,
+  MarkdownString,
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   workspace: {
+    fs: {
+      writeFile: async (uri, data) => require("fs").writeFileSync(uri.fsPath, data),
+      readFile: async (uri) => require("fs").readFileSync(uri.fsPath),
+      stat: async (uri) => require("fs").statSync(uri.fsPath),
+    },
     getConfiguration: () => ({ get: (k) => cfg[k] }),
     onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   window: {
+    state: { focused: true },
+    activeColorTheme: { kind: 2 },
+    onDidChangeWindowState: none,
+    onDidChangeActiveColorTheme: none,
+    showInformationMessage: say,
+    showWarningMessage: say,
+    showErrorMessage: say,
+    setStatusBarMessage: say,
+    showSaveDialog: async () => ui.answers.save,
+    showOpenDialog: async () => ui.answers.open,
+    createWebviewPanel: (...args) => ui.createPanel(...args),
     createInputBox: () => (globalThis.__anamnesisInputBox?.() ?? { show() {}, hide() {}, dispose() {}, onDidChangeValue() {}, onDidAccept() {}, onDidHide() {} }),
   },
   commands: {
     executeCommand: (...args) => (globalThis.__anamnesisExec ? globalThis.__anamnesisExec(...args) : Promise.resolve(undefined)),
   },
-  env: { appName: "Visual Studio Code", uriScheme: "vscode", appRoot: "/Applications/Visual Studio Code.app" },
+  env: {
+    clipboard: { writeText: async (text) => void (ui.clipboard = text) },
+    openExternal: async (uri) => (say(`open ${uri}`), true),
+    appName: "Visual Studio Code", uriScheme: "vscode", appRoot: "/Applications/Visual Studio Code.app" },
 };

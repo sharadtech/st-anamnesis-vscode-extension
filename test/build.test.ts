@@ -92,9 +92,11 @@ test("CLI arguments: Claude Code and Codex", () => {
   assert.deepEqual(claudeArgs({}, ""), []);
   assert.deepEqual(codexArgs({ model: "gpt-6-astra", params: { effort: "xhigh" } }), ["-m", "gpt-6-astra", "-c", 'model_reasoning_effort="xhigh"']);
   // The Anamnesis MCP gateway is added for the session only; the token comes from an env variable.
-  assert.deepEqual(codexArgs({}, "http://127.0.0.1:17841/graph/mcp"), [
+  assert.deepEqual(codexArgs({}, { anamnesis: "http://127.0.0.1:17841/graph/mcp", "anamnesis-diagram": "http://127.0.0.1:17841/diagram/mcp" }), [
     "-c", 'mcp_servers.anamnesis.url="http://127.0.0.1:17841/graph/mcp"',
     "-c", 'mcp_servers.anamnesis.bearer_token_env_var="ANAMNESIS_MCP_TOKEN"',
+    "-c", 'mcp_servers.anamnesis-diagram.url="http://127.0.0.1:17841/diagram/mcp"',
+    "-c", 'mcp_servers.anamnesis-diagram.bearer_token_env_var="ANAMNESIS_MCP_TOKEN"',
   ]);
   assert.deepEqual(codexArgs({ model: "" }), []);
 });

@@ -13,6 +13,7 @@
  */
 import * as cloud from "./cloudApi";
 import * as local from "./localStore";
+import * as localDiagrams from "./diagram/localDiagrams";
 import { isLocalId } from "./localStore";
 import { isLocalMode, markOffline, modeReady } from "./mode";
 import { reencryptFor } from "./credentialsCrypto";
@@ -26,6 +27,13 @@ import type {
   CipherBlob,
   CredentialSetDetail,
   CredentialSetRow,
+  DiagramCreateBody,
+  DiagramDetail,
+  DiagramRow,
+  DiagramSaveBody,
+  DiagramSaveResult,
+  DiagramVersionList,
+  DiagramVersionMeta,
   GraphData,
   GraphStats,
   ProjectMeta,
@@ -47,6 +55,15 @@ export type {
   CipherBlob,
   CredentialSetDetail,
   CredentialSetRow,
+  DiagramConflict,
+  DiagramCreateBody,
+  DiagramDetail,
+  DiagramRow,
+  DiagramSaveBody,
+  DiagramSaveResult,
+  DiagramSource,
+  DiagramVersionList,
+  DiagramVersionMeta,
   GraphData,
   GraphEdge,
   GraphNode,
@@ -59,6 +76,7 @@ export {
   aiContextConflictOf,
   ApiError,
   config,
+  diagramConflictOf,
   fetchAuthUser,
   isApiStatus,
   isNetworkError,
@@ -444,4 +462,87 @@ export async function deleteAiContext(id: string): Promise<{ deleted: boolean }>
     return { deleted: local.deleteAiContext(id) };
   }
   return cloud.deleteAiContext(id);
+}
+
+// ---------------------------------------------------------------- diagrams
+
+/** False when the server answered that it knows no diagrams. They stay on this machine then, until it does. */
+let cloudDiagrams: boolean | undefined;
+
+export function resetDiagramSupport(): void {
+  cloudDiagrams = undefined;
+}
+
+/** False only when the cloud is in use and known to have no diagrams yet. */
+export const diagramsSupported = (): boolean => isLocalMode() || cloudDiagrams !== false;
+
+/** Like `route`, and on this machine as well when the server is too old for diagrams. */
+async function routeDiagrams<T>(cloudCall: () => Promise<T>, localCall: () => T): Promise<T> {
+  return route(async () => {
+    if (cloudDiagrams === false) return localCall();
+    try {
+      const result = await cloudCall();
+      cloudDiagrams = true;
+      return result;
+    } catch (err) {
+      if (!cloud.isApiStatus(err, 404)) throw err;
+      cloudDiagrams = false;
+      return localCall();
+    }
+  }, localCall);
+}
+
+/** All diagrams without their drawings: those of the cloud, and those that wait on this machine. */
+export async function fetchDiagrams(): Promise<DiagramRow[]> {
+  let isLocalOnly = false;
+  const rows = await routeDiagrams(
+    () => cloud.fetchDiagrams(),
+    () => {
+      isLocalOnly = true;
+      return localDiagrams.listDiagrams();
+    }
+  );
+  return isLocalOnly ? rows : [...rows, ...localDiagrams.listDiagrams()];
+}
+
+export async function fetchDiagram(id: string): Promise<DiagramDetail> {
+  return isLocalId(id) ? localDiagrams.getDiagram(id) : cloud.fetchDiagram(id);
+}
+
+/** The diagram, or undefined when nothing is newer than `revision`. */
+export async function fetchDiagramIfNewer(id: string, revision: number): Promise<DiagramDetail | undefined> {
+  if (isLocalId(id)) {
+    const detail = localDiagrams.getDiagram(id);
+    return detail.revision === revision ? undefined : detail;
+  }
+  const answer = await cloud.fetchDiagramIfNewer(id, revision);
+  return answer.unchanged || typeof answer.document !== "string" ? undefined : (answer as DiagramDetail);
+}
+
+export async function createDiagram(body: DiagramCreateBody): Promise<DiagramSaveResult> {
+  return routeDiagrams(
+    () => cloud.createDiagram(body),
+    () => localDiagrams.createDiagram(body)
+  );
+}
+
+/** Saves a drawing, a name or a project. A 409 `ApiError` is explained by `diagramConflictOf`. */
+export async function updateDiagram(id: string, body: DiagramSaveBody): Promise<DiagramSaveResult> {
+  return isLocalId(id) ? localDiagrams.updateDiagram(id, body) : cloud.updateDiagram(id, body);
+}
+
+export async function deleteDiagram(id: string): Promise<{ deleted: boolean }> {
+  return isLocalId(id) ? { deleted: localDiagrams.deleteDiagram(id) } : cloud.deleteDiagram(id);
+}
+
+export async function fetchDiagramVersions(id: string): Promise<DiagramVersionList> {
+  return isLocalId(id) ? localDiagrams.listVersions(id) : cloud.fetchDiagramVersions(id);
+}
+
+export async function fetchDiagramVersion(id: string, revision: number): Promise<DiagramVersionMeta & { document: string }> {
+  return isLocalId(id) ? localDiagrams.getVersion(id, revision) : cloud.fetchDiagramVersion(id, revision);
+}
+
+export async function restoreDiagramVersion(id: string, revision: number): Promise<DiagramSaveResult> {
+  return isLocalId(id) ? localDiagrams.restoreVersion(id, revision) : cloud.restoreDiagramVersion(id, revision);
 }

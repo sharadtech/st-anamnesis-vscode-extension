@@ -15,6 +15,8 @@ import { contextForCipher, decryptCredentialSet } from "./credentialsCrypto";
 import { DEFAULT_EXPORT_TTL_MINUTES, exportCredentialSet, shellQuote } from "./credentialsExport";
 import { LOCAL_GRAPH_TOOLS } from "./graphQuery";
 import { SECTIONS_SCHEMA_PROPS, SECTIONS_TOOL_HINT, sectionOptions, shapeContextToolResult } from "./contextSections";
+import { diagramTools } from "./diagram/diagramTools";
+import { createPreview, servePreview } from "./diagram/previewPage";
 import { describeReason, getModeState, isLocalMode, markOffline, modeReady } from "./mode";
 
 /**
@@ -25,6 +27,8 @@ import { describeReason, getModeState, isLocalMode, markOffline, modeReady } fro
  *               relayed through an MCP client session to Anamnesis Cloud. Local mode:
  *               answered from ~/.anamnesis/local. The mode is checked per request, so
  *               agents never need to reconnect when connectivity changes.
+ *   /diagram/mcp  anamnesis-diagram    architecture diagrams as text (diagram/diagramTools.ts)
+ *   /diagram/view/<key>/               a read-only page of one diagram (diagram/previewPage.ts), without the token
  *
  * Every IDE app (VS Code, Cursor, ...) runs its own gateway on its own port, so its
  * agents are always served with that IDE's settings. Windows of the same app share
@@ -51,6 +55,8 @@ export interface GatewayIdentity {
   app: string;
   /** Display name, e.g. "Cursor". */
   label: string;
+  /** Version of this extension. */
+  version?: string;
 }
 
 export interface GatewayEndpoint {
@@ -59,6 +65,8 @@ export interface GatewayEndpoint {
   url: string;
   /** anamnesis (graph + AI Context) gateway endpoint. */
   graphUrl: string;
+  /** anamnesis-diagram endpoint. */
+  diagramUrl: string;
 }
 
 export interface CredentialsMcpInfo extends GatewayEndpoint {
@@ -330,6 +338,20 @@ function createGraphServer(): Server {
   return server;
 }
 
+function createDiagramServer(port: number): McpServer {
+  const server = new McpServer(
+    { name: "anamnesis-diagram", version: "1.0.0" },
+    { instructions: "Draws and changes architecture, sequence and UML diagrams of the user as text. Read diagram_guide before the first diagram." }
+  );
+  const tools = diagramTools({
+    previewUrl: (row, document, elements) => createPreview(port, { document, elements, info: { id: row._id, project: row.projectName, revision: row.revision } }),
+  });
+  // The types of the SDK for a list of tools with different parameters are too deep for the compiler.
+  const register = server.registerTool.bind(server) as unknown as (name: string, config: object, run: (args: unknown) => Promise<unknown>) => void;
+  for (const { name, description, inputSchema, run } of tools) register(name, { description, inputSchema }, run);
+  return server;
+}
+
 function readBody(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -359,6 +381,7 @@ function identityHeaders(): Record<string, string> {
     "X-Anamnesis-Pid": String(process.pid),
     "X-Anamnesis-Mode": s.mode,
     "X-Anamnesis-Reason": s.reason ?? "",
+    "X-Anamnesis-Version": identity.version ?? "",
   };
 }
 
@@ -367,7 +390,8 @@ function listen(port: number, token: string): Promise<http.Server> {
     const server = http.createServer(async (req, res) => {
       const url = req.url || "/";
       const route = url.split("?")[0].replace(/\/+$/, "");
-      if (route !== "/mcp" && route !== "/graph/mcp") {
+      if (servePreview(req, res)) return;
+      if (route !== "/mcp" && route !== "/graph/mcp" && route !== "/diagram/mcp") {
         res.writeHead(404).end("Not found");
         return;
       }
@@ -386,7 +410,7 @@ function listen(port: number, token: string): Promise<http.Server> {
       }
       try {
         const body = await readBody(req);
-        const mcp = route === "/graph/mcp" ? createGraphServer() : createServer();
+        const mcp = route === "/graph/mcp" ? createGraphServer() : route === "/diagram/mcp" ? createDiagramServer(port) : createServer();
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         res.on("close", () => {
           void transport.close();
@@ -507,6 +531,8 @@ export interface GatewayPeer {
   pid: number;
   mode: string;
   reason?: string;
+  /** Version of its extension. Empty before 1.5.0, whose gateway has no diagrams. */
+  version?: string;
 }
 
 type Probe =
@@ -543,6 +569,7 @@ function probeOnce(port: number, token: string, timeoutMs: number): Promise<Prob
               pid: Number(h["x-anamnesis-pid"]) || 0,
               mode: String(h["x-anamnesis-mode"] ?? ""),
               reason: String(h["x-anamnesis-reason"] ?? "") || undefined,
+              version: String(h["x-anamnesis-version"] ?? "") || undefined,
             },
           });
         } else {
@@ -584,7 +611,8 @@ let token: string | undefined;
 let starting: Promise<CredentialsMcpInfo> | undefined;
 
 function endpoint(port: number): GatewayEndpoint {
-  return { port, url: `http://127.0.0.1:${port}/mcp`, graphUrl: `http://127.0.0.1:${port}/graph/mcp` };
+  const base = `http://127.0.0.1:${port}`;
+  return { port, url: `${base}/mcp`, graphUrl: `${base}/graph/mcp`, diagramUrl: `${base}/diagram/mcp` };
 }
 
 function currentInfo(): CredentialsMcpInfo | undefined {

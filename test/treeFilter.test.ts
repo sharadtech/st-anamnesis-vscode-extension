@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { TreeFilter } from "../src/treeFilter";
+import { AiContextProvider, AiContextRecordTreeItem } from "../src/extension";
+import * as local from "../src/localStore";
 
 const memento = () => {
   const m = new Map<string, unknown>();
@@ -37,4 +39,26 @@ test("Saved filter still matches every word in name or details", () => {
   f.set("mail prod");
   assert.equal(f.matches("MAILING-SERVER", "prod smtp"), true);
   assert.equal(f.matches("MAILING-SERVER", "stage"), false);
+});
+
+test("AI Context rows are plain, so the IDE's find box can hide them; the history opens one row", async () => {
+  (globalThis as any).__anamnesisExec = async () => undefined;
+  for (const projectName of ["ALPHA", "BETA", "GAMMA"]) local.saveAiContextVersioned({ projectName, context: "# One", mode: "replace", source: "ide" } as any);
+  const filter = new TreeFilter(memento(), "aiContext", "AI Context records", () => {});
+  const provider = new AiContextProvider(filter);
+  const rows = async () => (await provider.getChildren()) as AiContextRecordTreeItem[];
+  const states = async () => Object.fromEntries((await rows()).map((r) => [r.projectName, r.collapsibleState]));
+  assert.deepEqual(await states(), { ALPHA: 0, BETA: 0, GAMMA: 0 });
+
+  const beta = (await rows()).find((r) => r.projectName === "BETA")!;
+  const opened = provider.setHistoryOpen(beta, true);
+  assert.notEqual(opened.id, beta.id, "a new id, or the IDE keeps the row as it was");
+  assert.ok((await rows()).some((r) => r.id === opened.id), "the row that is revealed is in the list");
+  assert.deepEqual(await states(), { ALPHA: 0, BETA: 2, GAMMA: 0 }, "stays open when the list is refreshed");
+  assert.deepEqual((await provider.getChildren(beta)).map((v) => v.label), ["v1 (latest)"]);
+  provider.setHistoryOpen(beta, false);
+  assert.deepEqual(await states(), { ALPHA: 0, BETA: 0, GAMMA: 0 }, "closed: a plain row again");
+
+  filter.set("bet v1");
+  assert.deepEqual((await rows()).map((r) => r.projectName), ["BETA"], "the Saved Filter also reads the details");
 });

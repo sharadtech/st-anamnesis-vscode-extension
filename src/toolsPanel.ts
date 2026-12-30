@@ -9,7 +9,7 @@ import { getModeState } from "./mode";
 
 /**
  * "MCP Tools and Skills" popup: the tools this IDE's gateway serves right now (live tools/list on the
- * `anamnesis` and `anamnesis-credentials` endpoints, so cloud tools are included when connected) and the
+ * `anamnesis`, `anamnesis-credentials` and `anamnesis-diagram` endpoints, so cloud tools are included when connected) and the
  * Anamnesis skill files installed for this IDE and for Claude Code.
  */
 
@@ -110,6 +110,7 @@ export class ToolsPanel {
       for (const [server, url] of [
         ["anamnesis", info.graphUrl],
         ["anamnesis-credentials", info.url],
+        ["anamnesis-diagram", info.diagramUrl],
       ] as const) {
         try {
           servers.push({ server, url, tools: await listTools(url, info.token) });
