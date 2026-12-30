@@ -8,8 +8,10 @@ import * as os from "os";
 import * as path from "path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import * as vscode from "vscode";
+import { claudeSettingsPath } from "../src/agentGuards";
 import * as api from "../src/api";
-import { registerAiTools, setDiagramPort, unregisterAiTools } from "../src/aiTools";
+import { registerAiTools, setGatewayPort, unregisterAiTools } from "../src/aiTools";
 import { getCredentialsMcpInfo, setGatewayIdentity, startCredentialsMcpServer, stopCredentialsMcpServer } from "../src/credentialsMcpServer";
 import * as store from "../src/diagram/diagramStore";
 import { engine, setExtensionFolder } from "../src/diagram/engine";
@@ -332,15 +334,52 @@ if (process.env.ANAMNESIS_TEST_ROLE === "window") {
     assert.equal(ide["anamnesis-diagram"].url, info.diagramUrl);
     // Claude Code has one configuration for all IDEs. Each IDE tells the one that runs in it its own port.
     const { mcpServers } = JSON.parse(fs.readFileSync(claudeCode!.configPath, "utf-8"));
-    assert.equal(mcpServers["anamnesis-diagram"].url, `http://127.0.0.1:\${ANAMNESIS_DIAGRAM_PORT:-${info.shared!.port}}/diagram/mcp`);
-    assert.equal(mcpServers.anamnesis.url, info.shared!.graphUrl);
+    const base = `http://127.0.0.1:\${ANAMNESIS_MCP_PORT:-${info.shared!.port}}`;
+    assert.deepEqual(Object.entries<any>(mcpServers).map(([name, server]) => [name, server.url]), [
+      ["anamnesis", `${base}/graph/mcp`], ["anamnesis-credentials", `${base}/mcp`], ["anamnesis-diagram", `${base}/diagram/mcp`],
+    ]);
     const terminals: string[][] = [];
-    setDiagramPort({ environmentVariableCollection: { replace: (...pair: string[]) => terminals.push(pair) } } as any);
-    assert.deepEqual([process.env.ANAMNESIS_DIAGRAM_PORT, terminals], [String(info.port), [["ANAMNESIS_DIAGRAM_PORT", String(info.port)]]]);
+    setGatewayPort({ environmentVariableCollection: { replace: (...pair: string[]) => terminals.push(pair) } } as any);
+    assert.deepEqual([process.env.ANAMNESIS_MCP_PORT, terminals], [String(info.port), [["ANAMNESIS_MCP_PORT", String(info.port)]]]);
     assert.notEqual(info.port, info.shared!.port);
     assert.match(fs.readFileSync(skillPath, "utf-8"), /## Diagrams \(`anamnesis-diagram` MCP server\)/);
     unregisterAiTools();
     assert.deepEqual(JSON.parse(fs.readFileSync(mcpPath, "utf-8")).servers, {});
     assert.deepEqual(JSON.parse(fs.readFileSync(claudeCode!.configPath, "utf-8")).mcpServers, {});
+  });
+
+  test("each IDE installs and removes only its own tools, and Claude Code keeps them until the last one", async () => {
+    fs.mkdirSync(path.join(os.homedir(), ".claude"), { recursive: true });
+    const read = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : undefined);
+    const code = await registerAiTools();
+    const codeConfig = read(code.mcpPath);
+    const claude = code.claudeCode!;
+    const claudeConfig = read(claude.configPath);
+
+    const { appName, uriScheme, appRoot } = vscode.env;
+    try {
+      Object.assign(vscode.env, { appName: "Cursor", uriScheme: "cursor", appRoot: "/Applications/Cursor.app" });
+      const cursor = await registerAiTools();
+      assert.notEqual(cursor.mcpPath, code.mcpPath);
+      assert.equal(read(code.mcpPath), codeConfig);
+      assert.equal(read(claude.configPath), claudeConfig);
+
+      const first = unregisterAiTools();
+      assert.deepEqual([first.ideLabel, first.mcpRemoved, first.skillRemoved, first.claudeCodeKeptFor], ["Cursor", true, true, ["Visual Studio Code"]]);
+      assert.deepEqual(JSON.parse(read(cursor.mcpPath)!).mcpServers, {});
+      assert.equal(read(cursor.skillPath), undefined);
+      assert.equal(read(code.mcpPath), codeConfig);
+      assert.equal(read(claude.configPath), claudeConfig);
+      assert.ok(read(code.skillPath) && read(claude.skillPath));
+      assert.match(read(claudeSettingsPath())!, /\.anamnesis\/credentials/, "the guards of Claude Code stay with its tools");
+    } finally {
+      Object.assign(vscode.env, { appName, uriScheme, appRoot });
+    }
+
+    const last = unregisterAiTools();
+    assert.deepEqual(last.claudeCodeKeptFor, []);
+    assert.deepEqual(JSON.parse(read(claude.configPath)!).mcpServers, {});
+    assert.deepEqual([read(code.skillPath), read(claude.skillPath)], [undefined, undefined]);
+    assert.doesNotMatch(read(claudeSettingsPath())!, /\.anamnesis\/credentials/);
   });
 }

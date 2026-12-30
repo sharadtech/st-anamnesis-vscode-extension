@@ -66,7 +66,7 @@ import {
   unregisterAiTools,
   syncAiToolsSilently,
   gatewayIdentity,
-  setDiagramPort,
+  setGatewayPort,
   AI_TOOLS_DISABLED_KEY,
 } from "./aiTools";
 import {
@@ -536,7 +536,7 @@ async function setCredentialLock(
 export function activate(context: vscode.ExtensionContext): void {
   // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
   setGatewayIdentity({ ...gatewayIdentity(), version: String(context.extension.packageJSON.version ?? "") });
-  setDiagramPort(context);
+  setGatewayPort(context);
   setExtensionFolder(context.extensionPath);
 
   // BUILD defaults live in Anamnesis Settings (anamnesis.build.*); companion extensions are installed silently.
@@ -1143,7 +1143,8 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         vscode.window.showInformationMessage(
-          `Anamnesis: removed the AI tools (MCP + skill) from ${res.ideLabel}. Reload the window to apply.`
+          `Anamnesis: removed the AI tools (MCP + skill) from ${res.ideLabel}. Reload the window to apply.` +
+            (res.claudeCodeKeptFor.length ? ` Claude Code keeps them, because they are still installed in ${res.claudeCodeKeptFor.join(" and ")}.` : "")
         );
       } catch (err) {
         vscode.window.showErrorMessage(
@@ -1264,7 +1265,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   void startCredentialsMcpServer()
     .then(() => {
-      setDiagramPort(context);
+      setGatewayPort(context);
       return syncAiToolsIfEnabled(context);
     })
     .catch((err) => {
@@ -1408,11 +1409,11 @@ function statusRows(): StatusRow[] {
   const shared = gatewayHealth?.shared;
   const sharedState = gatewayState(shared);
   rows.push({
-    service: "Claude Code MCP (shared by all IDEs)",
+    service: "MCP for Claude Code outside the IDEs",
     light: shared?.role === "unavailable" ? "yellow" : sharedState.light,
     status:
       shared?.role === "unavailable"
-        ? `Port ${shared.port} taken by another program; Claude Code uses this IDE's gateway`
+        ? `Port ${shared.port} taken by another program; the gateway of an IDE is used instead`
         : sharedState.status,
     servedBy: servedByLabel(shared),
   });
@@ -1504,7 +1505,7 @@ function updateStatus(): void {
 let gatewayError: string | undefined;
 let healthRun: Promise<void> | undefined;
 
-/** Probe this IDE's gateway and Claude Code's shared one, then repaint. */
+/** Probe this IDE's gateway and the shared one, then repaint. */
 function refreshGatewayHealth(): Promise<void> {
   if (!healthRun) {
     healthRun = (async () => {

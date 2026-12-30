@@ -32,13 +32,13 @@ import { describeReason, getModeState, isLocalMode, markOffline, modeReady } fro
  *
  * Every IDE app (VS Code, Cursor, ...) runs its own gateway on its own port, so its
  * agents are always served with that IDE's settings. Windows of the same app share
- * one (they share settings). Claude Code reads one user-wide config, so it gets a
- * shared port served by whichever IDE is open; another IDE takes it over within a
- * second when that IDE closes.
+ * one (they share settings). So does the Claude Code in that IDE (claudeCodeEntries in
+ * aiTools.ts). A Claude Code outside the IDEs gets a shared port served by whichever IDE
+ * is open; another IDE takes it over within a second when that IDE closes.
  */
 
 const PORT_BASE = Number(process.env.ANAMNESIS_GATEWAY_PORT_BASE) || 17840;
-/** Claude Code's endpoint (~/.claude.json is shared by every IDE). */
+/** For a Claude Code outside the IDEs. */
 const SHARED_PORT = PORT_BASE;
 const APP_PORT_MIN = PORT_BASE + 1;
 const APP_PORT_COUNT = 20;
@@ -73,7 +73,7 @@ export interface CredentialsMcpInfo extends GatewayEndpoint {
   /** This IDE app's gateway (url/graphUrl/port above). */
   app: string;
   token: string;
-  /** Claude Code's shared endpoint; undefined when its port is held by another program. */
+  /** The shared endpoint; undefined when its port is held by another program. */
   shared?: GatewayEndpoint;
 }
 
@@ -607,7 +607,7 @@ interface Slot {
 
 const appSlot: Slot = {};
 const sharedSlot: Slot = { port: SHARED_PORT };
-/** The shared port is held by another program: Claude Code falls back to this app's port. */
+/** The shared port is held by another program: a Claude Code outside the IDEs falls back to this app's port. */
 let sharedUnavailable = false;
 let token: string | undefined;
 let starting: Promise<CredentialsMcpInfo> | undefined;
@@ -628,7 +628,7 @@ function currentInfo(): CredentialsMcpInfo | undefined {
 }
 
 /**
- * Port that agents started by this IDE use for its diagrams. Known before the gateway runs, because Claude Code can
+ * Port that agents started by this IDE use. Known before the gateway runs, because Claude Code can
  * be started earlier than that.
  */
 export const expectedAppPort = (): number => appSlot.port ?? appPortOrder().order[0];
@@ -685,7 +685,7 @@ async function claimAppSlot(tok: string): Promise<void> {
   );
 }
 
-/** Serve Claude Code's shared port unless another Anamnesis window already does. */
+/** Serve the shared port unless another Anamnesis window already does. */
 async function claimSharedSlot(tok: string): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const server = await tryListen(SHARED_PORT, tok);
@@ -833,7 +833,7 @@ export interface GatewayHealth {
   identity: GatewayIdentity;
   /** This IDE app's gateway (its own agents). */
   app: { port?: number; role: SlotRole; peer?: GatewayPeer };
-  /** Claude Code's shared gateway. */
+  /** The shared gateway, for a Claude Code outside the IDEs. */
   shared: { port: number; role: SlotRole; peer?: GatewayPeer };
 }
 

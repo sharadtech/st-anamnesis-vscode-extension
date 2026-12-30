@@ -11,8 +11,8 @@ export const AI_TOOLS_DISABLED_KEY = "anamnesis.aiToolsDisabled";
 const MCP_SERVER_KEY = "anamnesis";
 const CREDENTIALS_SERVER_KEY = "anamnesis-credentials";
 const DIAGRAM_SERVER_KEY = "anamnesis-diagram";
-/** Tells a Claude Code that runs in this IDE which gateway has the diagrams that its user sees. */
-const DIAGRAM_PORT_VARIABLE = "ANAMNESIS_DIAGRAM_PORT";
+/** Tells a Claude Code that runs in this IDE the port of this IDE's gateway. */
+const PORT_VARIABLE = "ANAMNESIS_MCP_PORT";
 const SERVER_KEYS = [MCP_SERVER_KEY, CREDENTIALS_SERVER_KEY, DIAGRAM_SERVER_KEY];
 const SKILL_NAME = "anamnesis";
 
@@ -59,7 +59,7 @@ function cursorTarget(): IdeTarget {
   };
 }
 
-/** Stable VS Code user dir (used when the running app is Cursor). */
+/** An edition of VS Code that is not the running app. */
 function vscodeTargetFor(folder: string, label: string): IdeTarget {
   let userDir: string;
   if (process.platform === "darwin") {
@@ -92,26 +92,19 @@ export function gatewayIdentity(): GatewayIdentity {
   return { app: "vscode", label: ide.label };
 }
 
-/**
- * The running IDE plus every other supported IDE installed on this machine.
- * Used only to remove entries: each IDE registers its own gateway itself, so
- * one IDE never points another IDE's agents at its own gateway.
- */
-export function allIdeTargets(): IdeTarget[] {
-  const running = detectIde();
-  const targets: IdeTarget[] = [running];
-  if (running.kind === "vscode") {
-    const cursor = cursorTarget();
-    if (fs.existsSync(path.dirname(cursor.mcpPath))) {
-      targets.push(cursor);
-    }
-  } else {
-    const vscodeStable = vscodeTargetFor("Code", "Visual Studio Code");
-    if (fs.existsSync(path.dirname(vscodeStable.mcpPath))) {
-      targets.push(vscodeStable);
-    }
-  }
-  return targets;
+const mcpRootKey = (kind: IdeKind) => (kind === "cursor" ? "mcpServers" : "servers");
+
+/** Whether the tools are installed in this IDE, according to its own mcp.json. */
+const hasOurServers = (target: IdeTarget): boolean => !!readJsonSafe(target.mcpPath)[mcpRootKey(target.kind)]?.[MCP_SERVER_KEY];
+
+/** The other IDEs on this machine that have the tools installed. Every IDE installs and removes only its own. */
+function otherInstalledIdes(own: IdeTarget): IdeTarget[] {
+  return [
+    cursorTarget(),
+    vscodeTargetFor("Code", "Visual Studio Code"),
+    vscodeTargetFor("Code - Insiders", "Visual Studio Code Insiders"),
+    vscodeTargetFor("VSCodium", "VSCodium"),
+  ].filter((target) => target.mcpPath !== own.mcpPath && hasOurServers(target));
 }
 
 function isCursorIde(): boolean {
@@ -415,8 +408,9 @@ the current project when more than one match exists.
   step; the value is not available to you through these tools.
 - The file expires after a few minutes (\`expiresAt\`). If it is gone, call \`get_credentials\` again.
 
-Each IDE (VS Code, Cursor) runs its own gateway with its own Anamnesis settings;
-Claude Code uses a shared one served by whichever IDE is open. Both tools return
+Each IDE (VS Code, Cursor) runs its own gateway with its own Anamnesis settings, also
+for Claude Code in that IDE (its extension and the terminals). Claude Code outside the
+IDEs uses a shared one, served by whichever IDE is open. Both tools return
 \`servedBy\` (\`ide\`, \`mode\`: cloud or local). If a set is not found and
 \`servedBy.mode\` is \`local\`, tell the user that IDE is not connected to
 Anamnesis Cloud (its status bar shows why) instead of saying the set does not exist.
@@ -501,8 +495,8 @@ function removeMcpKeys(mcpPath: string, rootKey: "mcpServers" | "servers"): bool
 /**
  * Claude Code (CLI and its VS Code / Cursor extension) does not read the IDE's
  * mcp.json. User-scope MCP servers live in ~/.claude.json under "mcpServers",
- * and personal skills in ~/.claude/skills/<name>/SKILL.md. It points at the
- * gateway's shared port, which whichever IDE is open serves.
+ * and personal skills in ~/.claude/skills/<name>/SKILL.md. See claudeCodeEntries
+ * for how it reaches the gateway of the IDE that it runs in.
  */
 export interface ClaudeCodeTarget {
   configPath: string;
@@ -579,22 +573,23 @@ function removeClaudeCodeMcp(configPath: string): boolean {
 }
 
 /**
- * Claude Code has one configuration for all IDEs, but a diagram has to open in the IDE that the user works in. So the
- * port in that configuration is a variable, which each IDE sets for the Claude Code that it starts: in its extension
- * host for the extension of Claude Code, and in its terminals for the command line. Elsewhere it is the shared port.
+ * Claude Code has one configuration for all IDEs, but it has to use the gateway of the IDE that it runs in. So the port
+ * in that configuration is a variable, which each IDE sets for the Claude Code that it starts: in its extension host for
+ * the extension of Claude Code, and in its terminals for the command line. Elsewhere it is the shared port.
  */
 export function claudeCodeEntries(target: GatewayEndpoint, token: string): Record<string, unknown> {
-  const diagramUrl = target.diagramUrl.replace(`:${target.port}/`, `:\${${DIAGRAM_PORT_VARIABLE}:-${target.port}}/`);
-  return mcpEntries({ ...target, diagramUrl }, token, { type: "http" });
+  const { port, url, graphUrl, diagramUrl } = target;
+  const ofThisIde = (address: string) => address.replace(`:${port}/`, `:\${${PORT_VARIABLE}:-${port}}/`);
+  return mcpEntries({ port, url: ofThisIde(url), graphUrl: ofThisIde(graphUrl), diagramUrl: ofThisIde(diagramUrl) }, token, { type: "http" });
 }
 
 /** Call first on activation, and again when the gateway runs and its port is certain. */
-export function setDiagramPort(context: vscode.ExtensionContext): void {
+export function setGatewayPort(context: vscode.ExtensionContext): void {
   const port = String(expectedAppPort());
-  process.env[DIAGRAM_PORT_VARIABLE] = port;
+  process.env[PORT_VARIABLE] = port;
   const terminals = context.environmentVariableCollection;
-  terminals.description = "Diagrams that Claude Code draws open in this IDE";
-  terminals.replace(DIAGRAM_PORT_VARIABLE, port);
+  terminals.description = "Claude Code in these terminals uses the Anamnesis tools of this IDE";
+  terminals.replace(PORT_VARIABLE, port);
 }
 
 export interface RegisterResult {
@@ -614,11 +609,11 @@ export interface RegisterResult {
 }
 
 /** Adds (or removes) the credential-file guards for Claude Code and this IDE; problems are reported, not thrown. */
-async function syncAgentGuards(kind: IdeKind, add: boolean): Promise<{ applied: string[]; errors: string[] }> {
+async function syncAgentGuards(kind: IdeKind, add: boolean, withClaudeCode = true): Promise<{ applied: string[]; errors: string[] }> {
   const applied: string[] = [];
   const errors: string[] = [];
   try {
-    const r = applyClaudeCodeGuards(add);
+    const r = withClaudeCode ? applyClaudeCodeGuards(add) : "skipped";
     if (r !== "skipped") applied.push(`Claude Code permissions.deny (${r})`);
   } catch (err) {
     errors.push(`Claude Code: ${err instanceof Error ? err.message : String(err)}`);
@@ -655,8 +650,8 @@ export async function registerAiTools(): Promise<RegisterResult> {
   if (claudeCodeInstalled()) {
     const cc = claudeCodeTarget();
     try {
-      // Claude Code's config is shared by every IDE: use the shared port (served by
-      // whichever IDE is open), or this IDE's own port if another program holds it.
+      // For a Claude Code outside the IDEs: the shared port (served by whichever IDE is
+      // open), or this IDE's own port if another program holds it.
       const target = credentialsMcp.shared ?? credentialsMcp;
       const configUpdated = writeClaudeCodeMcp(
         cc.configPath,
@@ -690,21 +685,26 @@ export interface UnregisterResult {
   mcpRemoved: boolean;
   skillRemoved: boolean;
   ideLabel: string;
+  /** IDEs that still have the tools, for which the one configuration of Claude Code was kept. */
+  claudeCodeKeptFor: string[];
 }
 
+/** Removes the tools from this IDE only. Claude Code loses them with the last IDE, because all IDEs share its configuration. */
 export function unregisterAiTools(): UnregisterResult {
   const ide = detectIde();
   const cc = claudeCodeTarget();
-  const targets = allIdeTargets();
-  let mcpRemoved = removeClaudeCodeMcp(cc.configPath);
-  for (const t of targets) {
-    if (removeMcpKeys(t.mcpPath, t.kind === "cursor" ? "mcpServers" : "servers")) {
-      mcpRemoved = true;
-    }
+  const others = otherInstalledIdes(ide);
+  const isLast = others.length === 0;
+
+  let mcpRemoved = removeMcpKeys(ide.mcpPath, mcpRootKey(ide.kind));
+  if (isLast && removeClaudeCodeMcp(cc.configPath)) {
+    mcpRemoved = true;
   }
 
   let skillRemoved = false;
-  for (const skillDir of [...targets.map((t) => path.dirname(t.skillPath)), path.dirname(cc.skillPath)]) {
+  // Editions of VS Code share one skills folder.
+  const skillPaths = [ide.skillPath, ...(isLast ? [cc.skillPath] : [])].filter((p) => !others.some((o) => o.skillPath === p));
+  for (const skillDir of skillPaths.map((p) => path.dirname(p))) {
     if (fs.existsSync(skillDir)) {
       fs.rmSync(skillDir, { recursive: true, force: true });
       skillRemoved = true;
@@ -712,18 +712,13 @@ export function unregisterAiTools(): UnregisterResult {
   }
 
   // Credential-file guards: Claude Code now; this IDE's setting is updated in the background.
-  void syncAgentGuards(ide.kind, false);
+  void syncAgentGuards(ide.kind, false, isLast);
 
-  return { mcpRemoved, skillRemoved, ideLabel: ide.label };
+  return { mcpRemoved, skillRemoved, ideLabel: ide.label, claudeCodeKeptFor: claudeCodeInstalled() ? others.map((o) => o.label) : [] };
 }
 
 export function isRegistered(): boolean {
-  const ide = detectIde();
-  const mcp = readJsonSafe(ide.mcpPath);
-  if (ide.kind === "cursor") {
-    return !!(mcp.mcpServers && mcp.mcpServers[MCP_SERVER_KEY]);
-  }
-  return !!(mcp.servers && mcp.servers[MCP_SERVER_KEY]);
+  return hasOurServers(detectIde());
 }
 
 /** Always true: the local gateway works with or without cloud credentials. */

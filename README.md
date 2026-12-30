@@ -227,7 +227,11 @@ The skill tells agents to read the latest version before saving, merge rather th
 
 ### One MCP gateway per IDE
 
-Each IDE runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE always use that IDE's Anamnesis settings. Windows of the same IDE share it, so reload all of them after an update of the extension. Claude Code uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes over within about a second.
+Each IDE runs its own local MCP gateway on `127.0.0.1` (VS Code prefers port 17841, Cursor 17842), so agents in an IDE always use that IDE's Anamnesis settings. Windows of the same IDE share it, so reload all of them after an update of the extension.
+
+Claude Code has one configuration for all IDEs. The port in it is a variable, `ANAMNESIS_MCP_PORT`, which each IDE sets for the Claude Code that runs in it (its extension and the terminals), so that one uses the gateway of its own IDE too. Claude Code outside the IDEs uses a shared port (17840) served by whichever IDE is open; when that IDE closes, another open IDE takes over within about a second.
+
+Each IDE is installed separately: **Install MCP & Skill** and **Remove AI Tools** change only the IDE you run them in. Claude Code keeps the tools until you remove them from the last IDE.
 
 ### Status bar
 
