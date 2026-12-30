@@ -55,7 +55,7 @@ import {
   onDidChangeMode,
   probe,
 } from "./mode";
-import { announce } from "./diagram/diagramStore";
+import { announce, isOpenHere, moveDraft } from "./diagram/diagramStore";
 import { DiagramsPart, diagramStatus, registerDiagrams } from "./diagram/diagramsView";
 import { setExtensionFolder } from "./diagram/engine";
 import { counts as localCounts, pendingCount as localPendingCount, isEmpty as localStoreEmpty, localRoot } from "./localStore";
@@ -66,6 +66,7 @@ import {
   unregisterAiTools,
   syncAiToolsSilently,
   gatewayIdentity,
+  setDiagramPort,
   AI_TOOLS_DISABLED_KEY,
 } from "./aiTools";
 import {
@@ -535,6 +536,7 @@ async function setCredentialLock(
 export function activate(context: vscode.ExtensionContext): void {
   // One MCP gateway per IDE app, so this IDE's agents use this IDE's settings.
   setGatewayIdentity({ ...gatewayIdentity(), version: String(context.extension.packageJSON.version ?? "") });
+  setDiagramPort(context);
   setExtensionFolder(context.extensionPath);
 
   // BUILD defaults live in Anamnesis Settings (anamnesis.build.*); companion extensions are installed silently.
@@ -1240,7 +1242,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void refreshGatewayHealth();
       refreshAllViews();
       if (state.mode === "cloud") {
-        diagrams?.uploadDrafts();
+        diagrams?.connected();
         void runSync(false);
       } else if (state.reason === "unreachable") {
         vscode.window.showWarningMessage(
@@ -1256,12 +1258,15 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatus();
     refreshAllViews();
     if (state.mode === "cloud") {
-      diagrams?.uploadDrafts();
+      diagrams?.connected();
       void runSync(false);
     }
   });
   void startCredentialsMcpServer()
-    .then(() => syncAiToolsIfEnabled(context))
+    .then(() => {
+      setDiagramPort(context);
+      return syncAiToolsIfEnabled(context);
+    })
     .catch((err) => {
       gatewayError = err instanceof Error ? err.message : String(err);
       console.error("Anamnesis: could not start local MCP gateway:", gatewayError);
@@ -1573,7 +1578,10 @@ async function runSync(manual: boolean): Promise<boolean> {
       (progress) =>
         syncLocalToCloud({
           progress: (message) => progress.report({ message }),
-          diagramUploaded: (from, to) => announce({ id: from, kind: "uploaded", to }),
+          diagramUploaded: (from, to) => {
+            if (!isOpenHere(from)) moveDraft(from, to);
+            announce({ id: from, kind: "uploaded", to });
+          },
           askConflict: async (kind, name, renamedTo) => {
             const pick = await vscode.window.showQuickPick(
               [

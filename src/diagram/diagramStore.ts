@@ -15,14 +15,17 @@ import {
   updateDiagram,
 } from "../api";
 import { listJson, readJson, removeFile, withLock, writeJsonAtomic } from "../localStore";
+import { cachedAuthUser } from "../mode";
 import { diagramAppVersion, engine } from "./engine";
 
 /**
  * What windows and agents on this machine share about diagrams, in ~/.anamnesis/diagrams:
  *
  *   events.json         the last change of each diagram, so that every tab and sidebar follows it at once
- *   settings.json       style presets, custom shapes and theme of the diagram application
- *   drafts/<id>.json    changes of a cloud diagram that could not be stored while the cloud was out of reach
+ *   settings-<account>.json       style presets, custom shapes, theme and autosave of the diagram application
+ *   settings-<account>.sync.json  what this machine and the cloud had last of them (settingsSync.ts)
+ *   settings.json       the same without an account. A new account begins with them
+ *   drafts/<id>.json    changes of a diagram that are not stored yet: without a connection, or with autosave off
  *   requests/<id>.json  "show this diagram", taken by the window that the user is in
  *
  * The diagrams themselves are in Anamnesis Cloud, or in ~/.anamnesis/local/diagrams (localDiagrams.ts).
@@ -30,7 +33,8 @@ import { diagramAppVersion, engine } from "./engine";
 
 const root = () => path.join(os.homedir(), ".anamnesis", "diagrams");
 const eventsFile = () => path.join(root(), "events.json");
-const settingsFile = () => path.join(root(), "settings.json");
+const settingsFile = (account?: string) => path.join(root(), account ? `settings-${account}.json` : "settings.json");
+const syncedFile = (account: string) => path.join(root(), `settings-${account}.sync.json`);
 const draftsDir = () => path.join(root(), "drafts");
 const requestsDir = () => path.join(root(), "requests");
 
@@ -53,7 +57,8 @@ type Stored = DiagramEvent & { at: number; key: string };
 type Listener = (event: DiagramEvent, isFromHere: boolean) => void;
 
 const listeners = new Set<Listener>();
-const settingListeners = new Set<(key: string, value: string) => void>();
+type SettingListener = (key: string, value: string, isFromHere: boolean) => void;
+const settingListeners = new Set<SettingListener>();
 const seen = new Set<string>();
 
 export function onDiagramEvent(listener: Listener): { dispose(): void } {
@@ -98,24 +103,50 @@ function readEvents(isFirst: boolean): void {
 
 // ---------------------------------------------------------------- settings of the application
 
+export const AUTOSAVE_KEY = "anamnesis:autosave";
+export const PRESETS_KEY = "st-tech-arc-poc:style-presets";
+
 let settings: Record<string, string> = {};
 
+/** The user that the settings belong to. VS Code and Cursor can be signed in as different ones. */
+export function settingsAccount(): string | undefined {
+  const user = cachedAuthUser();
+  return user ? `${user.companyId}-${user.userId}`.replace(/[^\w-]/g, "_") : undefined;
+}
+
+const readSettingsOf = (account: string | undefined): Record<string, string> =>
+  (account && readJson<Record<string, string> | undefined>(settingsFile(account), undefined)) || readJson<Record<string, string>>(settingsFile(), {});
+
 export function diagramSettings(): Record<string, string> {
-  settings = readJson<Record<string, string>>(settingsFile(), {});
+  settings = readSettingsOf(settingsAccount());
   return settings;
 }
 
-export function saveDiagramSetting(key: string, value: string): void {
-  settings = withLock(() => {
-    const next = { ...readJson<Record<string, string>>(settingsFile(), {}), [key]: value };
-    writeJsonAtomic(settingsFile(), next);
-    return next;
+/** An edit is stored by itself, unless the user has switched that off. */
+export const isAutosaveOn = (): boolean => diagramSettings()[AUTOSAVE_KEY] !== "off";
+
+function writeSetting(account: string | undefined, key: string, value: string, isFromHere: boolean, isExpected: (current: string | undefined) => boolean): boolean {
+  const isWritten = withLock(() => {
+    const current = readSettingsOf(account);
+    if (!isExpected(current[key])) return false;
+    settings = { ...current, [key]: value };
+    writeJsonAtomic(settingsFile(account), settings);
+    return true;
   });
-  for (const listener of settingListeners) listener(key, value);
+  if (isWritten) for (const listener of [...settingListeners]) listener(key, value, isFromHere);
+  return isWritten;
 }
 
-/** Calls `listener` for each setting that a tab here or in another window changed. */
-export function onDiagramSetting(listener: (key: string, value: string) => void): { dispose(): void } {
+export function saveDiagramSetting(key: string, value: string): void {
+  writeSetting(settingsAccount(), key, value, true, () => true);
+}
+
+/** Takes in a value from the cloud. False when the user changed the setting since `current` was read. */
+export const replaceDiagramSetting = (account: string, key: string, current: string | undefined, value: string): boolean =>
+  writeSetting(account, key, value, false, (now) => now === current);
+
+/** Calls `listener` for each setting that changed, by a tab here, in another window or on another machine. */
+export function onDiagramSetting(listener: SettingListener): { dispose(): void } {
   settingListeners.add(listener);
   return { dispose: () => void settingListeners.delete(listener) };
 }
@@ -123,9 +154,15 @@ export function onDiagramSetting(listener: (key: string, value: string) => void)
 function readSettings(): void {
   const before = settings;
   for (const [key, value] of Object.entries(diagramSettings())) {
-    if (before[key] !== value) for (const listener of settingListeners) listener(key, value);
+    if (before[key] !== value) for (const listener of [...settingListeners]) listener(key, value, false);
   }
 }
+
+/** The last state of a setting that this machine and the cloud both had. */
+export type SyncedSetting = { revision: number; value: string };
+export const readSyncedSettings = (account: string): Record<string, SyncedSetting> => readJson<Record<string, SyncedSetting>>(syncedFile(account), {});
+export const writeSyncedSetting = (account: string, key: string, synced: SyncedSetting): void =>
+  withLock(() => writeJsonAtomic(syncedFile(account), { ...readSyncedSettings(account), [key]: synced }));
 
 // ---------------------------------------------------------------- drafts
 
@@ -138,41 +175,73 @@ export interface Draft {
   projectName: string;
   name: string;
   at: number;
+  /** Autosave was off, so only the user stores it. */
+  isHeld?: boolean;
 }
 
 const draftFile = (id: string) => path.join(draftsDir(), `${encodeURIComponent(id)}.json`);
 export const readDraft = (id: string): Draft | undefined => readJson<Draft | undefined>(draftFile(id), undefined);
 export const writeDraft = (draft: Omit<Draft, "at">): void => writeJsonAtomic(draftFile(draft.id), { ...draft, at: Date.now() });
-export const removeDraft = (id: string): boolean => removeFile(draftFile(id));
+export const removeDraft = (id: string): boolean => removeFile(draftFile(id)) && (tellUnsaved(), true);
+/** The user has changes that wait for the Save button, in an open tab of any window or from one that was closed. */
+export const hasHeldDraft = (id: string): boolean => readDraft(id)?.isHeld === true;
 
-/** Stores the draft of a diagram in the cloud, together with what others changed since. Returns the newest state. */
+const unsavedListeners = new Set<() => void>();
+const tellUnsaved = () => unsavedListeners.forEach((listener) => listener());
+/** Calls `listener` when a diagram may have got or lost unsaved changes in the list of the sidebar. */
+export function onUnsaved(listener: () => void): { dispose(): void } {
+  unsavedListeners.add(listener);
+  return { dispose: () => void unsavedListeners.delete(listener) };
+}
+
+/** A diagram of this machine is in the cloud now. Unsaved changes of a tab that was closed go with it. */
+export function moveDraft(from: string, to: string): void {
+  const draft = readDraft(from);
+  // Revision 0: the draft is joined with whatever the cloud has.
+  if (draft) writeDraft({ ...draft, id: to, baseRevision: 0 });
+  removeDraft(from);
+}
+
+/** The name that the user gave the drawing in the draft, if it is another one than before. */
+function newNameIn(draft: Draft): string | undefined {
+  const [before, now] = [draft.base, draft.document].map((document) => engine().summarize(document).name.trim());
+  return now && now !== before ? now : undefined;
+}
+
+/** Stores the draft of a diagram, together with what others changed since. Returns the newest state. */
 export async function uploadDraft(id: string): Promise<DiagramDetail> {
+  let isNameFree = true;
   for (let attempt = 0; ; attempt++) {
     const newest = await fetchDiagram(id);
     const draft = readDraft(id);
     if (!draft) return newest;
     const isUnchanged = draft.baseRevision === newest.revision;
     const document = isUnchanged ? draft.document : engine().merge(draft.base, draft.document, newest.document).document;
+    const name = isNameFree ? newNameIn(draft) : undefined;
+    const reason = draft.isHeld ? "Changed by the user" : "Changed without a connection";
     try {
       const saved = await saveDocument(id, {
         document,
         baseRevision: newest.revision,
         source: "sync",
-        changeSummary: isUnchanged ? "Changed without a connection" : "Changed without a connection, joined with later changes",
+        changeSummary: isUnchanged ? reason : `${reason}, joined with later changes`,
+        ...(name && name !== newest.name ? { name } : {}),
       });
       removeDraft(id);
       return { ...newest, ...saved, document };
     } catch (err) {
-      if (attempt >= 3 || diagramConflictOf(err)?.reason !== "revision") throw err;
+      const reason = diagramConflictOf(err)?.reason;
+      if (attempt >= 3 || !reason) throw err;
+      if (reason === "name") isNameFree = false;
     }
   }
 }
 
-/** Stores the drafts of all diagrams that are not open here. An open tab stores its own. */
+/** Stores the drafts of all diagrams that are not open here. An open tab stores its own, and held ones wait for the user. */
 export async function uploadDrafts(isOpen: (id: string) => boolean): Promise<void> {
   for (const file of listJson(draftsDir())) {
     const draft = readJson<Draft | undefined>(file, undefined);
-    if (!draft || isOpen(draft.id)) continue;
+    if (!draft || isOpen(draft.id) || (draft.isHeld && !isAutosaveOn())) continue;
     try {
       await uploadDraft(draft.id);
     } catch (err) {
@@ -232,20 +301,36 @@ export const referenceOf = (row: Pick<DiagramDetail, "_id" | "projectName" | "na
 
 // ---------------------------------------------------------------- open tabs of this window
 
-/** The tab of a diagram. `flush` stores what was changed a moment ago, so that an agent works on the newest state. */
+/** The tab of a diagram. */
 export interface OpenTab {
+  /** Stores what was changed a moment ago, so that an agent works on the newest state. With autosave off it stores nothing. */
   flush(): Promise<void>;
+  /** What the user sees, also when it is not stored. */
+  readonly document: string | undefined;
 }
 
 const openTabs = new Map<string, OpenTab>();
 
 export function registerTab(id: string, tab: OpenTab): { dispose(): void } {
   openTabs.set(id, tab);
-  return { dispose: () => void (openTabs.get(id) === tab && openTabs.delete(id)) };
+  return {
+    dispose() {
+      if (openTabs.get(id) !== tab) return;
+      openTabs.delete(id);
+      tellUnsaved();
+    },
+  };
 }
 
 export const isOpenHere = (id: string): boolean => openTabs.has(id);
 export const flushTab = async (id: string): Promise<void> => openTabs.get(id)?.flush();
+
+/** A diagram as the user sees it: with changes in its tab that are not stored, or else as it is stored. */
+export async function fetchShown(id: string): Promise<DiagramDetail> {
+  await flushTab(id);
+  const row = await fetchDiagram(id);
+  return hasHeldDraft(id) ? { ...row, document: openTabs.get(id)?.document ?? row.document } : row;
+}
 
 // ---------------------------------------------------------------- "show this diagram"
 
@@ -253,9 +338,17 @@ export interface ShowRequest {
   id: string;
   /** Ids of elements to go to. */
   elements: string[];
+  /** The IDE that was asked, for example "cursor". A window of another one leaves the request alone. */
+  app: string;
 }
 
-/** Asks the windows of all IDEs to show a diagram. False when none did within two seconds. */
+interface Window {
+  app: string;
+  isFocused(): boolean;
+  show(request: ShowRequest): void;
+}
+
+/** Asks the windows of one IDE to show a diagram. False when none did within two seconds. */
 export async function requestShow(request: ShowRequest): Promise<boolean> {
   const file = path.join(requestsDir(), `${randomUUID()}.json`);
   writeJsonAtomic(file, { ...request, at: Date.now() });
@@ -268,12 +361,13 @@ export async function requestShow(request: ShowRequest): Promise<boolean> {
 
 let claiming = false;
 
-async function claimRequests(window: { isFocused(): boolean; show(request: ShowRequest): void }): Promise<void> {
+async function claimRequests(window: Window): Promise<void> {
   if (claiming || !listJson(requestsDir()).length) return;
   claiming = true;
   try {
     if (!window.isFocused()) await new Promise((resolve) => setTimeout(resolve, OTHERS_WAIT_MS));
     for (const file of listJson(requestsDir())) {
+      if (readJson<Partial<ShowRequest>>(file, {}).app !== window.app) continue;
       const mine = `${file}.${process.pid}.claimed`;
       try {
         fs.renameSync(file, mine); // only one window can do this
@@ -292,7 +386,7 @@ async function claimRequests(window: { isFocused(): boolean; show(request: ShowR
 // ---------------------------------------------------------------- watching the files
 
 /** Follows what other windows do. Call once on activation. */
-export function watchDiagrams(window: { isFocused(): boolean; show(request: ShowRequest): void }): { dispose(): void } {
+export function watchDiagrams(window: Window): { dispose(): void } {
   fs.mkdirSync(requestsDir(), { recursive: true, mode: 0o700 });
   readEvents(true);
   diagramSettings();

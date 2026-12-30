@@ -9,7 +9,7 @@ import { appFolder } from "./engine";
 
 export const BAR_CHANNEL = "anamnesis-bar";
 
-export type BarAction = "reload" | "reload-app" | "older" | "newer" | "newest" | "restore" | "copy" | "pick" | "more" | "retry";
+export type BarAction = "reload" | "reload-app" | "autosave" | "save" | "older" | "newer" | "newest" | "restore" | "copy" | "pick" | "more" | "retry";
 export type FromBar = { action: BarAction } | { action: "started" };
 
 export interface BarState {
@@ -23,6 +23,9 @@ export interface BarState {
   canOlder: boolean;
   canNewer: boolean;
   isPicking: boolean;
+  isAutosave: boolean;
+  /** There are changes that are not stored. */
+  canSave: boolean;
   /** Covers the application, for example when the diagram could not be loaded. */
   note?: string;
 }
@@ -31,6 +34,7 @@ const icon = (body: string) => `<svg width="16" height="16" viewBox="0 0 16 16" 
 const BUTTONS = {
   reload: ICONS.refresh,
   window: icon('<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.5h13M10.3 8.2A2.6 2.6 0 1 0 10.6 10M10.6 7.2v1.6H9"/>'),
+  save: icon('<path d="M2.5 3.5a1 1 0 0 1 1-1h7.3l2.7 2.7v7.3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM5 2.5v3.2h5V2.5M4.8 13.5V9.3h6.4v4.2"/>'),
   older: icon('<path d="M9.5 3.5 5 8l4.5 4.5"/>'),
   newer: icon('<path d="M6.5 3.5 11 8l-4.5 4.5"/>'),
   pick: icon('<circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v4M8 10.5v4M1.5 8h4M10.5 8h4"/>'),
@@ -52,6 +56,12 @@ const CSS = `
   #anamnesis-bar button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
   #anamnesis-bar button:disabled { opacity: 0.4; cursor: default; }
   #anamnesis-bar button[aria-pressed="true"] { background: var(--vscode-inputOption-activeBackground); color: var(--vscode-inputOption-activeForeground); }
+  #anamnesis-bar .switch { gap: 6px; padding: 0 6px; white-space: nowrap; }
+  #anamnesis-bar .switch i { position: relative; width: 24px; height: 13px; border-radius: 7px; box-sizing: border-box; border: 1px solid currentColor; opacity: 0.6; }
+  #anamnesis-bar .switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; transition: left 0.12s; }
+  #anamnesis-bar .switch[aria-checked="true"] i { border-color: transparent; background: var(--vscode-button-background); opacity: 1; }
+  #anamnesis-bar .switch[aria-checked="true"] i::after { left: 13px; top: 2px; margin: 0; background: var(--vscode-button-foreground); }
+  @media (max-width: 620px) { #anamnesis-bar .switch span { display: none; } }
   #anamnesis-bar .text { padding: 0 8px; white-space: nowrap; }
   #anamnesis-bar .address { flex: 0 1 auto; min-width: 60px; justify-content: flex-start; margin: 0 6px; padding: 0 10px; color: var(--vscode-input-foreground);
     background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); }
@@ -88,7 +98,7 @@ const SCRIPT = `
   });
   window.addEventListener("message", ({ data }) => {
     if (data?.channel !== ${JSON.stringify(BAR_CHANNEL)}) return;
-    const { id, label, status, tone, version, canOlder, canNewer, isPicking, note } = data.state;
+    const { id, label, status, tone, version, canOlder, canNewer, isPicking, isAutosave, canSave, note } = data.state;
     $("label").textContent = label;
     $("status").textContent = $("status").title = status;
     $("status").dataset.tone = tone;
@@ -97,6 +107,9 @@ const SCRIPT = `
     const button = (action) => document.querySelector('#anamnesis-bar [data-action="' + action + '"]');
     button("older").disabled = !canOlder;
     button("newer").disabled = !canNewer;
+    button("autosave").setAttribute("aria-checked", String(isAutosave));
+    button("save").hidden = isAutosave;
+    button("save").disabled = !canSave;
     button("pick").setAttribute("aria-pressed", String(isPicking));
     $("note").hidden = !note;
     $("note-text").textContent = note ?? "";
@@ -114,6 +127,8 @@ export function tabHtml(webview: vscode.Webview, uri: (file: string) => vscode.U
     <div id="anamnesis-bar" role="toolbar" aria-label="Diagram">
       ${button("reload", "Reload diagram: read the stored diagram again", BUTTONS.reload)}
       ${button("reload-app", "Reload app: build the whole page anew", BUTTONS.window)}
+      <button type="button" class="switch" role="switch" aria-checked="true" aria-label="Autosave" data-action="autosave" title="Autosave: on, every change is stored in Anamnesis by itself. Off, changes wait for Save"><i></i><span>Autosave</span></button>
+      ${button("save", "Save the diagram in Anamnesis", BUTTONS.save)}
       ${button("older", "Earlier version", BUTTONS.older)}
       ${button("newer", "Later version", BUTTONS.newer)}
       <button type="button" class="address" data-action="copy" title="Copy a reference to this diagram for AI"><span id="anamnesis-label"></span></button>

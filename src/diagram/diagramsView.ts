@@ -14,16 +14,18 @@ import {
   isLocalId,
   resetDiagramSupport,
 } from "../api";
-import { getCredentialsMcpInfo } from "../credentialsMcpServer";
+import { getCredentialsMcpInfo, getGatewayIdentity } from "../credentialsMcpServer";
 import { getModeState } from "../mode";
 import { TreeFilter } from "../treeFilter";
 import { filtered, localSuffix, MessageTreeItem, noMatch } from "../treeItems";
 import { activeTab, DIAGRAM_VIEW, diagramSerializer, openDiagram } from "./diagramPanel";
 import {
   addDiagram,
+  fetchShown,
   flushTab,
   isOpenHere,
   onDiagramEvent,
+  onUnsaved,
   readDraft,
   referenceOf,
   removeDiagram,
@@ -34,6 +36,7 @@ import {
 } from "./diagramStore";
 import { diagramAppVersion, engine, explain } from "./engine";
 import { createPreview } from "./previewPage";
+import { resetDiagramSettingsSync, syncDiagramSettings, watchDiagramSettings } from "./settingsSync";
 
 /** The accordion "AI Diagrams" of the sidebar, and the commands for diagrams. */
 
@@ -46,16 +49,35 @@ const authorOf = (source?: string) => (source === "mcp" ? "AI" : source === "res
 const labelOf = (row: Pick<DiagramRow, "projectName" | "name">) => `${row.projectName} / ${row.name}`;
 const fileNameOf = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "diagram";
 
-/** A plain row: the find box of the IDE never hides a row that can be expanded, and it looks at the label only. */
-class DiagramTreeItem extends vscode.TreeItem {
-  constructor(readonly row: DiagramRow) {
-    super(labelOf(row), vscode.TreeItemCollapsibleState.None);
-    const hasDraft = readDraft(row._id) !== undefined && !isOpenHere(row._id);
+/** A project with its diagrams. There are no empty projects: the first diagram brings one, and the last takes it away. */
+export class DiagramProjectTreeItem extends vscode.TreeItem {
+  readonly diagrams: DiagramTreeItem[];
+
+  constructor(
+    readonly projectName: string,
+    rows: DiagramRow[],
+    isFiltered: boolean
+  ) {
+    super(projectName, vscode.TreeItemCollapsibleState.Expanded);
+    this.diagrams = rows.map((row) => new DiagramTreeItem(row, this)).sort((a, b) => compareNames(a.row.name, b.row.name));
+    // Another id while a filter is on, so that a project which the user has closed shows what was found in it.
+    this.id = `project:${projectName.toLowerCase()}${isFiltered ? ":filtered" : ""}`;
+    this.contextValue = "diagramProject";
+    this.description = plural(rows.length, "diagram");
+    this.iconPath = new vscode.ThemeIcon("folder");
+    this.tooltip = `${projectName}: ${plural(rows.length, "diagram")}`;
+  }
+}
+
+export class DiagramTreeItem extends vscode.TreeItem {
+  constructor(
+    readonly row: DiagramRow,
+    readonly parent: DiagramProjectTreeItem
+  ) {
+    super(row.name, vscode.TreeItemCollapsibleState.None);
     this.id = `diagram:${row._id}`;
     this.contextValue = "diagram";
-    this.description =
-      `${plural(row.pages, "page")} · ${[authorOf(row.updatedSource), relativeTime(row.updatedAt)].filter(Boolean).join(", ")}` +
-      (hasDraft ? " · changes not uploaded yet" : localSuffix(row._id));
+    this.description = detailsOf(row);
     this.iconPath = new vscode.ThemeIcon(isLocalId(row._id) ? "device-desktop" : "type-hierarchy-sub");
     const tooltip = new vscode.MarkdownString();
     tooltip.appendText(labelOf(row));
@@ -69,11 +91,31 @@ class DiagramTreeItem extends vscode.TreeItem {
   }
 }
 
-type Item = DiagramTreeItem | MessageTreeItem;
+const compareNames = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+
+function detailsOf(row: DiagramRow): string {
+  const draft = isOpenHere(row._id) ? undefined : readDraft(row._id);
+  const waiting = draft ? (draft.isHeld ? " · changes not saved" : " · changes not uploaded yet") : localSuffix(row._id);
+  return `${plural(row.pages, "page")} · ${[authorOf(row.updatedSource), relativeTime(row.updatedAt)].filter(Boolean).join(", ")}${waiting}`;
+}
+
+/** The projects of the diagrams, by name. The server takes "Shop" and "shop" for the same project. */
+function projectsOf(rows: DiagramRow[], isFiltered: boolean): DiagramProjectTreeItem[] {
+  const projects = new Map<string, DiagramRow[]>();
+  for (const row of rows) {
+    const key = row.projectName.toLowerCase();
+    projects.set(key, [...(projects.get(key) ?? []), row]);
+  }
+  return [...projects.values()].map((own) => new DiagramProjectTreeItem(own[0].projectName, own, isFiltered)).sort((a, b) => compareNames(a.projectName, b.projectName));
+}
+
+type Item = DiagramProjectTreeItem | DiagramTreeItem | MessageTreeItem;
 
 export class DiagramsProvider implements vscode.TreeDataProvider<Item> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
+  /** The projects that the tree shows now. */
+  projects: DiagramProjectTreeItem[] = [];
 
   constructor(readonly filter: TreeFilter) {}
 
@@ -85,10 +127,15 @@ export class DiagramsProvider implements vscode.TreeDataProvider<Item> {
     return element;
   }
 
+  getParent(element: Item): Item | undefined {
+    return element instanceof DiagramTreeItem ? element.parent : undefined;
+  }
+
   async getChildren(element?: Item): Promise<Item[]> {
-    if (element) return [];
+    if (element) return element instanceof DiagramProjectTreeItem ? element.diagrams : [];
     try {
       const rows = await fetchDiagrams();
+      this.projects = [];
       const early = diagramsSupported()
         ? []
         : [new MessageTreeItem("old-server", "Kept on this machine", "Anamnesis Cloud does not store diagrams yet. They are uploaded when it does.", "info")];
@@ -99,9 +146,10 @@ export class DiagramsProvider implements vscode.TreeDataProvider<Item> {
         example.command = { command: "anamnesis.copyDiagramExample", title: "Copy Example" };
         return [example, ...early];
       }
-      const items = rows.map((row) => new DiagramTreeItem(row)).sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { sensitivity: "base", numeric: true }));
-      const shown = filtered(this.filter, items, (item) => [String(item.label), String(item.description ?? "")]);
-      return [...(shown.length ? shown : [noMatch(this.filter)]), ...early];
+      // A word of the filter may be in the name of the project or in what stands beside a diagram.
+      const shown = filtered(this.filter, rows, (row) => [labelOf(row), detailsOf(row)]);
+      this.projects = projectsOf(shown, this.filter.active);
+      return [...(shown.length ? this.projects : [noMatch(this.filter)]), ...early];
     } catch (err) {
       return [new MessageTreeItem("load-failed", "Could not load diagrams", err instanceof Error ? err.message : String(err), "error")];
     }
@@ -174,20 +222,21 @@ async function addAndOpen(projectName: string, name: string, document: string): 
   }
 }
 
-async function newDiagram(): Promise<void> {
-  const project = await askProject("New diagram");
+/** In the project of a row, or in one that the user chooses. */
+async function newDiagram(item: unknown): Promise<void> {
+  const project = item instanceof DiagramProjectTreeItem ? item.projectName : await askProject("New diagram");
   if (!project) return;
   const name = (await vscode.window.showInputBox({ title: `New diagram in ${project}`, prompt: "Name of the diagram", value: "Architecture", validateInput: checkName }))?.trim();
   if (name) await addAndOpen(project, name, engine().createEmpty(name).document);
 }
 
-async function importDiagram(): Promise<void> {
+async function importDiagram(item: unknown): Promise<void> {
   const [file] = (await vscode.window.showOpenDialog({ title: "Import a diagram", filters: { "Diagrams (JSON, Markdown)": ["json", "md"], "All files": ["*"] } })) ?? [];
   if (!file) return;
   const contents = Buffer.from(await vscode.workspace.fs.readFile(file)).toString("utf-8");
   const fileName = path.basename(file.fsPath);
   const { document, summary } = engine().openFile(contents, fileName);
-  const project = await askProject(`Import ${fileName}`);
+  const project = item instanceof DiagramProjectTreeItem ? item.projectName : await askProject(`Import ${fileName}`);
   if (project) await addAndOpen(project, summary.name.trim() || fileName.replace(/(\.arc)?\.\w+$/, ""), document);
 }
 
@@ -202,8 +251,7 @@ async function move(row: DiagramRow): Promise<void> {
 }
 
 async function duplicate(row: DiagramRow): Promise<void> {
-  await flushTab(row._id);
-  const { document } = await fetchDiagram(row._id);
+  const { document } = await fetchShown(row._id);
   const name = (await vscode.window.showInputBox({ title: `Duplicate ${labelOf(row)}`, prompt: "Name of the copy", value: `${row.name} copy`, validateInput: checkName }))?.trim();
   if (name) await addAndOpen(row.projectName, name, engine().rename(document, name));
 }
@@ -214,8 +262,7 @@ async function remove(row: DiagramRow): Promise<void> {
 }
 
 async function exportDiagram(row: DiagramRow): Promise<void> {
-  await flushTab(row._id);
-  const { document } = await fetchDiagram(row._id);
+  const { document } = await fetchShown(row._id);
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
   const kind = await vscode.window.showQuickPick(
     [
@@ -260,8 +307,7 @@ async function copyReference(row: DiagramRow): Promise<void> {
 async function openPreview(row: DiagramRow): Promise<void> {
   const gateway = getCredentialsMcpInfo();
   if (!gateway) throw new Error("the MCP gateway of this window is not running.");
-  await flushTab(row._id);
-  const { document, revision, projectName } = await fetchDiagram(row._id);
+  const { document, revision, projectName } = await fetchShown(row._id);
   await vscode.env.openExternal(vscode.Uri.parse(createPreview(gateway.port, { document, elements: [], info: { id: row._id, project: projectName, revision } })));
 }
 
@@ -293,16 +339,18 @@ async function moreActions(): Promise<void> {
 
 export interface DiagramsPart {
   refresh(): void;
-  /** Stores what was changed without a connection. */
-  uploadDrafts(): void;
+  /** The cloud can be reached: stores what was changed without a connection, and joins the settings. */
+  connected(): void;
   /** The settings changed, so the server can be another one. */
   reset(): void;
 }
 
 export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart {
-  const filter = new TreeFilter(context.globalState, "aiDiagrams", "diagrams", () => provider.refresh());
+  const filter = new TreeFilter(context.globalState, "aiDiagrams", "diagrams", () => provider.refresh(), async () => {
+    for (const project of provider.projects) await view.reveal(project, { select: false, focus: false, expand: true });
+  });
   const provider = new DiagramsProvider(filter);
-  const view = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: false });
+  const view = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: true });
   filter.attach(view, VIEW);
 
   const command = (id: string, run: (item: unknown) => unknown) =>
@@ -332,7 +380,9 @@ export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart
     // Shows what other machines did, and how long ago the changes were.
     view.onDidChangeVisibility(({ visible }) => visible && provider.refresh()),
     onDiagramEvent(refreshSoon),
-    watchDiagrams({ isFocused: () => vscode.window.state.focused, show: ({ id, elements }) => void openDiagram(id, { elements, isByAgent: true }) }),
+    onUnsaved(refreshSoon),
+    watchDiagramSettings(),
+    watchDiagrams({ app: getGatewayIdentity().app, isFocused: () => vscode.window.state.focused, show: ({ id, elements }) => void openDiagram(id, { elements, isByAgent: true }) }),
     vscode.window.registerWebviewPanelSerializer(DIAGRAM_VIEW, diagramSerializer),
     vscode.workspace.registerTextDocumentContentProvider(VERSION_SCHEME, {
       async provideTextDocumentContent(uri) {
@@ -370,8 +420,14 @@ export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart
 
   return {
     refresh: () => provider.refresh(),
-    uploadDrafts: () => void uploadDrafts(isOpenHere).catch((err) => console.error("[Anamnesis] diagram drafts:", err)),
-    reset: resetDiagramSupport,
+    connected() {
+      void syncDiagramSettings();
+      void uploadDrafts(isOpenHere).catch((err) => console.error("[Anamnesis] diagram drafts:", err));
+    },
+    reset() {
+      resetDiagramSupport();
+      resetDiagramSettingsSync();
+    },
   };
 }
 

@@ -26,6 +26,7 @@ export class FakeCloud {
   diagramVersions: any[] = [];
   /** false = behave like a server from before diagrams. */
   diagramSupport = true;
+  diagramSettings = new Map<string, { key: string; value: string; revision: number }>();
   /** Request paths (method + path) that should answer HTTP 500 once. */
   failOnce = new Set<string>();
   /** Bodies of created prompts, for assertions. */
@@ -238,6 +239,16 @@ export class FakeCloud {
       if (parts.length === 4) return send(200, version);
       store(row, { document: version.document, changeSummary: `Restored from revision ${parts[3]}` }, "restore");
       return send(200, { ...without(row), saveStatus: "saved" });
+    }
+    // settings of the diagram application
+    if (parts[0] === "diagram-settings" && this.diagramSupport) {
+      if (parts.length === 1) return send(200, [...this.diagramSettings.values()]);
+      const key = decodeURIComponent(parts[1]);
+      const now = this.diagramSettings.get(key);
+      if (body.baseRevision !== (now?.revision ?? 0)) return send(409, "changed meanwhile", { reason: "setting", key, value: now?.value, revision: now?.revision });
+      const next = { key, value: body.value, revision: (now?.revision ?? 0) + 1 };
+      this.diagramSettings.set(key, next);
+      return send(200, next);
     }
     // credentials
     if (parts[0] === "credentials") {

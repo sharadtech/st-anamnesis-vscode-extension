@@ -755,6 +755,21 @@
           "group": "inline@0"
         },
         {
+          "command": "anamnesis.newDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagramProject",
+          "group": "inline@1"
+        },
+        {
+          "command": "anamnesis.newDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagramProject",
+          "group": "1_new@1"
+        },
+        {
+          "command": "anamnesis.importDiagram",
+          "when": "view == anamnesis.aiDiagrams && viewItem == diagramProject",
+          "group": "1_new@2"
+        },
+        {
           "command": "anamnesis.copyDiagramName",
           "when": "view == anamnesis.aiDiagrams && viewItem == diagram",
           "group": "inline@1"

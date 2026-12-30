@@ -11,7 +11,7 @@ import {
   isNetworkError,
 } from "../api";
 import { getModeState } from "../mode";
-import { addDiagram, flushTab, requestShow, saveDocument } from "./diagramStore";
+import { addDiagram, diagramSettings, flushTab, hasHeldDraft, PRESETS_KEY, requestShow, saveDocument } from "./diagramStore";
 import { engine, explain } from "./engine";
 import type { EditResult, Finding, Op, PageChange } from "./engineTypes";
 import { renderPng } from "./renderPicture";
@@ -35,6 +35,10 @@ export interface DiagramTool {
 export interface DiagramToolsContext {
   /** Address of a page that shows the diagram in a browser, for some minutes. */
   previewUrl(row: DiagramRow, document: string, elements: string[]): string;
+  /** The IDE whose gateway answers. Its windows show the diagrams. */
+  app: string;
+  /** The same for the agent, with the mode of that IDE. */
+  servedBy(): object;
 }
 
 const MAX_ANSWER = 60_000;
@@ -95,7 +99,28 @@ const about = (row: DiagramRow) => ({
   project: row.projectName,
   revision: row.revision,
   ...(isLocalId(row._id) ? { stored: "on this machine, not uploaded yet" } : {}),
+  ...(hasHeldDraft(row._id) ? { unsavedByUser: "Autosave is off, and the user has changes in this diagram that are not saved and not in this answer. Your edits are joined with them in the tab. Mention it when it matters." } : {}),
 });
+
+// ---------------------------------------------------------------- style preset of the user
+
+const presets = () => diagramSettings()[PRESETS_KEY];
+
+const presetNote = () => {
+  const preset = engine().presetInfo(presets());
+  return preset ? { stylePreset: `${preset.name} (selected by the user, given to new shapes and lines)` } : {};
+};
+
+/** What an agent needs to know about it before it writes a text. */
+function presetGuide(): string {
+  const preset = engine().presetInfo(presets());
+  if (!preset) return "";
+  return (
+    `\n\n## The user's style preset\n\nThe user has selected the style preset "${preset.name}". New shapes and lines of these types get their look from it by themselves: ` +
+    `${preset.types.map((type) => `\`${type}\``).join(", ") || "none"}. Do not write fill, stroke, dash, font or other looks for these types, unless the user asks for a colour or it carries a meaning. ` +
+    "Prefer these types where they fit. What you write yourself wins over the preset.\n"
+  );
+}
 
 const listed = (findings: readonly Finding[]) => ({
   findings: findings.slice(0, MAX_FINDINGS),
@@ -166,7 +191,7 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
         "How to write a diagram as text: a short guide with examples. Read the topic `basics` once before you create or change a diagram, " +
         "then the topic for its kind (architecture, sequence, uml). `editing` explains the ops of edit_diagram.",
       inputSchema: { topic: z.string().optional().describe("basics (default), architecture, sequence, uml, style, animation, shapes, editing") },
-      run: async ({ topic }) => ({ content: [{ type: "text", text: engine().guide(topic) }] }),
+      run: async ({ topic }) => ({ content: [{ type: "text", text: engine().guide(topic) + presetGuide() }] }),
     },
     {
       name: "list_diagrams",
@@ -180,6 +205,7 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
           content: [
             json({
               count: rows.length,
+              servedBy: context.servedBy(),
               diagrams: shown.map((row) => ({ ...about(row), pages: row.pages, shapes: row.shapes, lines: row.lines, updatedAt: row.updatedAt, updatedBy: row.updatedSource === "mcp" ? "AI" : "user" })),
             }),
           ],
@@ -230,11 +256,11 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
         open: z.boolean().optional().describe("Show it to the user (default true)"),
       },
       run: async ({ project, name, text, ops: edits, open }) => {
-        const made = engine().createFromText(text, name, edits ? checkOps(edits) : []);
+        const made = engine().createFromText(text, name, edits ? checkOps(edits) : [], presets());
         const saved = await addDiagram({ projectName: project.trim(), name: name.trim(), document: made.document, source: "mcp", changeSummary: "Created by AI" });
-        const isShown = open !== false && (await requestShow({ id: saved._id, elements: [] }));
+        const isShown = open !== false && (await requestShow({ id: saved._id, elements: [], app: context.app }));
         return {
-          content: [json({ ...about(saved), pages: made.summary.pages.map(({ name: title, shapes, lines }) => ({ name: title, shapes, lines })), isShown, ...(made.notes.length ? { notes: made.notes } : {}), ...listed(made.findings) })],
+          content: [json({ ...about(saved), pages: made.summary.pages.map(({ name: title, shapes, lines }) => ({ name: title, shapes, lines })), isShown, servedBy: context.servedBy(), ...presetNote(), ...(made.notes.length ? { notes: made.notes } : {}), ...listed(made.findings) })],
         };
       },
     },
@@ -259,8 +285,8 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
         let row = await load(wanted);
         if (row.revision !== baseRevision) throw await outdated(row, row.document, baseRevision);
         let changed: EditResult | undefined;
-        if (edits) changed = engine().edit(row.document, checkOps(edits), wantedPage);
-        else if (text !== undefined) changed = engine().replaceText(row.document, text, wantedPage);
+        if (edits) changed = engine().edit(row.document, checkOps(edits), wantedPage, presets());
+        else if (text !== undefined) changed = engine().replaceText(row.document, text, wantedPage, presets());
         const newName = name?.trim();
         let document = changed?.document ?? row.document;
         if (newName) document = engine().rename(document, newName);
@@ -312,8 +338,8 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
         const ids = only?.length ? engine().locate(row.document, only)?.ids ?? [] : [];
         if (only?.length && !ids.length) throw new Refused(`None of these elements is in the diagram: ${only.join(", ")}.`, { hint: "get_diagram with detail: outline lists the names." });
         if (where === "browser") return { content: [json({ ...about(row), url: context.previewUrl(row, row.document, ids) })] };
-        if (!(await requestShow({ id: row._id, elements: ids }))) throw new Refused("No window of the IDE opened the diagram. The user can open it in the sidebar, under AI Diagrams.");
-        return { content: [json({ ...about(row), isShown: true })] };
+        if (!(await requestShow({ id: row._id, elements: ids, app: context.app }))) throw new Refused("No window of the IDE opened the diagram. The user can open it in the sidebar, under AI Diagrams.");
+        return { content: [json({ ...about(row), isShown: true, servedBy: context.servedBy() })] };
       },
     },
   ];

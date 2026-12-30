@@ -721,6 +721,27 @@ export const fetchDiagramVersion = (id: string, revision: number): Promise<Diagr
 export const restoreDiagramVersion = (id: string, revision: number): Promise<DiagramSaveResult> =>
   fetchWithMethod(`${diagramPath(id)}/versions/${revision}/restore`, "POST", {});
 
+/** A setting of the diagram application, such as the style presets. `value` is what the application stores. */
+export interface DiagramSetting {
+  key: string;
+  value: string;
+  revision: number;
+}
+
+const DIAGRAM_SETTINGS = `/anamnesis-vscode-ext/diagram-settings`;
+
+/** Data of a 409: the setting was changed elsewhere, and this is its newest value. */
+export const settingConflictOf = (err: unknown): DiagramSetting | undefined => {
+  const data = isApiStatus(err, 409) ? (err.data as (Partial<DiagramSetting> & { reason?: string }) | undefined) : undefined;
+  return data?.reason === "setting" ? (data as DiagramSetting) : undefined;
+};
+
+export const fetchDiagramSettings = (): Promise<DiagramSetting[]> => fetchJson<DiagramSetting[]>(DIAGRAM_SETTINGS);
+
+/** `baseRevision` is the revision that was read last, and 0 for a new setting. */
+export const putDiagramSetting = (key: string, body: { value: string; baseRevision: number }): Promise<DiagramSetting> =>
+  fetchWithMethod(`${DIAGRAM_SETTINGS}/${encodeURIComponent(key)}`, "PUT", body);
+
 interface ApiEnvelopeAuth {
   status?: number;
   message?: string;

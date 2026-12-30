@@ -70,9 +70,11 @@ export function versions(): { version: string; engineApi: number; hostApi: numbe
 export function guide(topic?: string): string;
 export function describeProblem(problem: EngineProblem): string;
 export function createEmpty(name: string): Result;
-export function createFromText(text: string, name?: string, ops?: readonly Op[]): Result;
-export function edit(document: string, ops: readonly Op[], page?: Page): EditResult;
-export function replaceText(document: string, text: string, page?: Page): EditResult;
+export function createFromText(text: string, name?: string, ops?: readonly Op[], presets?: string): Result;
+/** The style preset that the user selected. `presets` is the setting `st-tech-arc-poc:style-presets` as it is stored. */
+export function presetInfo(presets: string | undefined): { name: string; types: string[] } | null;
+export function edit(document: string, ops: readonly Op[], page?: Page, presets?: string): EditResult;
+export function replaceText(document: string, text: string, page?: Page, presets?: string): EditResult;
 export function rename(document: string, name: string): string;
 export function summarize(document: string): Summary;
 export function compare(before: string, after: string): PageChange[];

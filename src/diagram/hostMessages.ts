@@ -9,6 +9,13 @@ export interface DiagramInfo {
   revision: number;
 }
 
+/** The logo beside the name of the diagram, as addresses of pictures for both themes of the application. */
+export interface HostLogo {
+  label: string;
+  light: string;
+  dark: string;
+}
+
 export interface PickedFile {
   name: string;
   data: Uint8Array;
@@ -21,7 +28,7 @@ interface OpenDiagram {
 }
 
 export type ToApp =
-  | ({ type: "init"; settings: Record<string, string>; ideTheme: "light" | "dark" } & OpenDiagram)
+  | ({ type: "init"; settings: Record<string, string>; ideTheme: "light" | "dark"; logo?: HostLogo } & OpenDiagram)
   | ({ type: "open" } & OpenDiagram)
   | { type: "saved"; sequence: number; revision: number }
   | { type: "remote"; document: string; info: DiagramInfo; round: number; author: "ai" | "user" }
@@ -39,6 +46,8 @@ export type FromApp =
   | { type: "copy-text"; id: number; text: string }
   | { type: "setting"; key: string; value: string }
   | { type: "picking"; isOn: boolean }
+  /** Save in the menu or by its key. A change that was not sent yet came before. */
+  | { type: "save" }
   | { type: "open-link"; url: string }
   | { type: "flushed"; id: number }
   | { type: "problem"; message: string };

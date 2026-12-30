@@ -335,3 +335,91 @@ test("files, clipboard, settings and links", { skip }, async () => {
   await until(() => ui.messages.length > 0, "link");
   assert.deepEqual(ui.messages, ["open https://example.com/"]);
 });
+
+test("autosave off: an edit waits for Save, also after the tab was closed", { skip }, async () => {
+  const id = await make("Thirteen");
+  const first = await openTab(id);
+  assert.deepEqual([first.panel.bar.isAutosave, first.panel.bar.canSave], [true, false], "autosave is on by default");
+  assert.match(first.panel.sent[0].logo.dark, /^data:image\/svg\+xml;base64,/);
+  first.panel.press("autosave");
+  await until(() => first.panel.bar.isAutosave === false, "switched off");
+  try {
+    first.panel.edit((document) => set(document, "web", "Held"));
+    await until(() => first.panel.bar.status === "Not saved", "held");
+    assert.deepEqual([first.panel.bar.canSave, first.panel.title], [true, "● Thirteen"]);
+    await first.tab.flush();
+    await store.uploadDrafts(() => false);
+    await new Promise((r) => setTimeout(r, 2_200));
+    assert.equal(stored(id).revision, 1, "neither time, nor an agent, nor another window stores it");
+    assert.equal(store.hasHeldDraft(id), true);
+    assert.match(textOf((await store.fetchShown(id)).document), /Held/, "an export has what the user sees");
+
+    // An agent changes the stored diagram. Both changes are in the tab then, and the user's still waits.
+    await store.saveDocument(id, { document: set(stored(id).document, "api", "By AI"), baseRevision: 1, source: "mcp" });
+    await until(() => /By AI/.test(textOf(first.panel.document)), "the change of the agent arrives");
+    assert.match(textOf(first.panel.document), /Held/);
+    await until(() => first.panel.bar.status === "Not saved", "still held");
+    assert.doesNotMatch(textOf(stored(id).document), /Held/);
+
+    // Closed without an answer: the changes are there when it is opened again.
+    ui.messages.length = 0;
+    first.panel.dispose();
+    await until(() => ui.messages.some((text: string) => /save the changes to "Thirteen"/.test(text)), "asks");
+    const second = await openTab(id);
+    assert.equal(second.panel.bar.status, "Not saved");
+    assert.match(textOf(second.panel.document), /Held/);
+    assert.match(textOf(second.panel.document), /By AI/);
+
+    // The application takes the draft for the stored state, and a newer one must not undo it.
+    await store.saveDocument(id, { document: set(stored(id).document, "api", "By AI again"), baseRevision: 2, source: "mcp" });
+    await until(() => /By AI again/.test(textOf(second.panel.document)), "the second change of the agent arrives");
+    assert.match(textOf(second.panel.document), /Held/);
+
+    second.panel.say({ type: "save" });
+    await until(() => second.panel.bar.status === "Saved", "saved with the key");
+    assert.equal(stored(id).revision, 4);
+    assert.match(textOf(stored(id).document), /Held[^]*By AI again/);
+    assert.equal(store.hasHeldDraft(id), false);
+    assert.equal(second.panel.title, "Thirteen");
+  } finally {
+    store.saveDiagramSetting(store.AUTOSAVE_KEY, "on");
+  }
+});
+
+test("autosave off: reloading and closing ask, and switching it on stores", { skip }, async () => {
+  const id = await make("Fourteen");
+  const { panel, tab } = await openTab(id);
+  store.saveDiagramSetting(store.AUTOSAVE_KEY, "off");
+  try {
+    const hold = async (label: string) => {
+      panel.edit((document) => set(document, "web", label));
+      await until(() => panel.bar.canSave, label);
+    };
+    await hold("One");
+    await tab.reload();
+    assert.match(textOf(panel.document), /One/, "without an answer nothing is lost");
+    ui.answers.warning = () => "Discard Changes";
+    await tab.reload();
+    await until(() => !panel.bar.canSave, "discarded");
+    assert.doesNotMatch(textOf(panel.document), /One/);
+    assert.equal(store.readDraft(id), undefined);
+
+    await hold("Two");
+    ui.answers.warning = () => "Save";
+    await tab.reload();
+    assert.match(textOf(stored(id).document), /Two/);
+
+    await hold("Three");
+    store.saveDiagramSetting(store.AUTOSAVE_KEY, "on");
+    await until(() => /Three/.test(textOf(stored(id).document)), "stored when it is switched on");
+
+    store.saveDiagramSetting(store.AUTOSAVE_KEY, "off");
+    await hold("Four");
+    panel.dispose();
+    await until(() => /Four/.test(textOf(stored(id).document)), "stored after the answer Save");
+    await until(() => store.readDraft(id) === undefined, "and the draft is gone");
+  } finally {
+    delete ui.answers.warning;
+    store.saveDiagramSetting(store.AUTOSAVE_KEY, "on");
+  }
+});

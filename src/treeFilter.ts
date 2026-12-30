@@ -22,7 +22,9 @@ export class TreeFilter {
     readonly key: string,
     /** Plural noun shown in the input box, e.g. "knowledge graphs". */
     readonly noun: string,
-    private readonly onChange: () => void
+    private readonly onChange: () => void,
+    /** Runs before the find box opens. It knows only rows that were loaded, so a tree opens its rows here. */
+    private readonly beforeFind?: () => Promise<void>
   ) {
     this._text = state.get<string>(this.stateKey, "") ?? "";
     void this.updateContext();
@@ -53,6 +55,7 @@ export class TreeFilter {
     }
     try {
       await vscode.commands.executeCommand(`${this._viewId}.focus`);
+      await this.beforeFind?.();
       await vscode.commands.executeCommand("list.find");
     } catch {
       this.prompt();

@@ -18,7 +18,11 @@ class TreeItem {
 }
 class ThemeIcon { constructor(id, color) { this.id = id; this.color = color; } }
 class ThemeColor { constructor(id) { this.id = id; } }
-class MarkdownString { constructor(value = "") { this.value = value; } }
+class MarkdownString {
+  constructor(value = "") { this.value = value; }
+  appendText(text) { this.value += text; return this; }
+  appendMarkdown(text) { this.value += text; return this; }
+}
 
 /** Records what the code shows, and lets a test choose the answers: globalThis.__anamnesisUi. */
 const ui = (globalThis.__anamnesisUi = globalThis.__anamnesisUi || { messages: [], answers: {}, clipboard: "" });
@@ -58,7 +62,7 @@ module.exports = {
     onDidChangeWindowState: none,
     onDidChangeActiveColorTheme: none,
     showInformationMessage: say,
-    showWarningMessage: say,
+    showWarningMessage: (text, ...rest) => (ui.messages.push(text), Promise.resolve(typeof ui.answers.warning === "function" ? ui.answers.warning(text, ...rest) : undefined)),
     showErrorMessage: say,
     setStatusBarMessage: say,
     showSaveDialog: async () => ui.answers.save,

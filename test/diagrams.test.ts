@@ -9,7 +9,7 @@ import * as path from "path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import * as api from "../src/api";
-import { registerAiTools, unregisterAiTools } from "../src/aiTools";
+import { registerAiTools, setDiagramPort, unregisterAiTools } from "../src/aiTools";
 import { getCredentialsMcpInfo, setGatewayIdentity, startCredentialsMcpServer, stopCredentialsMcpServer } from "../src/credentialsMcpServer";
 import * as store from "../src/diagram/diagramStore";
 import { engine, setExtensionFolder } from "../src/diagram/engine";
@@ -59,8 +59,9 @@ const draw = (name: string) => engine().createFromText(TEXT, name).document;
 const label = (document: string, text: string) => engine().edit(document, [{ op: "set", element: "web", label: text }]).document;
 
 if (process.env.ANAMNESIS_TEST_ROLE === "window") {
-  // Another window: changes a diagram when told, and answers requests to show one.
-  store.watchDiagrams({ isFocused: () => true, show: (request) => process.stdout.write(`show ${JSON.stringify(request)}\n`) });
+  // Another window: changes a diagram when told, and answers requests to show one. The settings are those of the account.
+  cfg.clientId = CLIENT_ID;
+  store.watchDiagrams({ app: process.env.ANAMNESIS_TEST_APP ?? "vscode", isFocused: () => true, show: (request) => process.stdout.write(`show ${JSON.stringify(request)}\n`) });
   store.onDiagramEvent((event, isFromHere) => !isFromHere && process.stdout.write(`event ${JSON.stringify(event)}\n`));
   setInterval(() => undefined, 1000);
   process.stdin.once("data", () => {
@@ -225,7 +226,7 @@ if (process.env.ANAMNESIS_TEST_ROLE === "window") {
       for (let i = 0; i < 200 && !isDone(); i++) await new Promise((r) => setTimeout(r, 50));
       assert.ok(isDone(), `${what}: ${lines.join(" | ")}`);
     };
-    const watch = store.watchDiagrams({ isFocused: () => false, show: () => assert.fail("the window with the focus shows it") });
+    const watch = store.watchDiagrams({ app: "vscode", isFocused: () => false, show: () => assert.fail("the window with the focus shows it") });
     const heard: any[] = [];
     const settings: string[][] = [];
     const listeners = [
@@ -251,6 +252,39 @@ if (process.env.ANAMNESIS_TEST_ROLE === "window") {
     }
     const nobody = await call("open_diagram", { diagram: "Renamed" });
     assert.match(nobody.error, /No window of the IDE/);
+  });
+
+  test("a diagram opens in the IDE whose gateway was called, and not in another one", { skip }, async () => {
+    const shown: string[] = [];
+    const cursor = store.watchDiagrams({ app: "cursor", isFocused: () => true, show: () => shown.push("cursor") });
+    try {
+      const nobody = await call("open_diagram", { diagram: "Renamed" });
+      assert.match(nobody.error, /No window of the IDE/, "Cursor leaves the request of VS Code alone");
+      const code = store.watchDiagrams({ app: "vscode", isFocused: () => false, show: () => shown.push("vscode") });
+      const opened = await call("open_diagram", { diagram: "Renamed" });
+      code.dispose();
+      assert.deepEqual([opened.isShown, opened.servedBy], [true, { ide: "Visual Studio Code", mode: "cloud" }]);
+      assert.deepEqual(shown, ["vscode"]);
+      assert.equal((await call("list_diagrams")).servedBy.ide, "Visual Studio Code");
+    } finally {
+      cursor.dispose();
+    }
+  });
+
+  test("what an agent draws gets the selected style preset", { skip }, async () => {
+    const guideOf = async () => (await call("diagram_guide", { topic: "basics" })).texts[0] as string;
+    assert.doesNotMatch(await guideOf(), /style preset "/);
+    const presets = [{ id: "p1", name: "House style", entries: [{ kind: "shape", type: "rectangle", style: { fill: "#112233", fontColor: "#ffffff" }, props: {} }] }];
+    store.saveDiagramSetting(store.PRESETS_KEY, JSON.stringify({ presets, activeId: "p1" }));
+    assert.match(await guideOf(), /style preset "House style"[^]*`rectangle`/);
+    const made = await call("create_diagram", { project: "Shop", name: "Styled", text: TEXT, open: false });
+    assert.match(made.stylePreset, /^House style/);
+    const full = async () => (await call("get_diagram", { diagram: "Styled", detail: "full" })).texts[1] as string;
+    assert.equal((await full()).match(/fill: #112233/g)?.length, 2);
+    await call("edit_diagram", { diagram: "Styled", baseRevision: 1, ops: [{ op: "add", text: 'more: rectangle "More"' }] });
+    assert.equal((await full()).match(/fill: #112233/g)?.length, 3);
+    store.saveDiagramSetting(store.PRESETS_KEY, JSON.stringify({ presets, activeId: null }));
+    await store.removeDiagram(made.id);
   });
 
   test("without a connection: made here, then uploaded with its versions", { skip }, async () => {
@@ -296,7 +330,14 @@ if (process.env.ANAMNESIS_TEST_ROLE === "window") {
     const ide = JSON.parse(fs.readFileSync(mcpPath, "utf-8")).servers;
     assert.deepEqual(Object.keys(ide), ["anamnesis", "anamnesis-credentials", "anamnesis-diagram"]);
     assert.equal(ide["anamnesis-diagram"].url, info.diagramUrl);
-    assert.equal(JSON.parse(fs.readFileSync(claudeCode!.configPath, "utf-8")).mcpServers["anamnesis-diagram"].url, info.shared!.diagramUrl);
+    // Claude Code has one configuration for all IDEs. Each IDE tells the one that runs in it its own port.
+    const { mcpServers } = JSON.parse(fs.readFileSync(claudeCode!.configPath, "utf-8"));
+    assert.equal(mcpServers["anamnesis-diagram"].url, `http://127.0.0.1:\${ANAMNESIS_DIAGRAM_PORT:-${info.shared!.port}}/diagram/mcp`);
+    assert.equal(mcpServers.anamnesis.url, info.shared!.graphUrl);
+    const terminals: string[][] = [];
+    setDiagramPort({ environmentVariableCollection: { replace: (...pair: string[]) => terminals.push(pair) } } as any);
+    assert.deepEqual([process.env.ANAMNESIS_DIAGRAM_PORT, terminals], [String(info.port), [["ANAMNESIS_DIAGRAM_PORT", String(info.port)]]]);
+    assert.notEqual(info.port, info.shared!.port);
     assert.match(fs.readFileSync(skillPath, "utf-8"), /## Diagrams \(`anamnesis-diagram` MCP server\)/);
     unregisterAiTools();
     assert.deepEqual(JSON.parse(fs.readFileSync(mcpPath, "utf-8")).servers, {});

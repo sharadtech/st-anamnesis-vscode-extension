@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import {
@@ -16,8 +17,11 @@ import { relativeTime } from "../aiContextVersions";
 import { getModeState, onDidChangeMode } from "../mode";
 import { BAR_CHANNEL, BarAction, BarState, FromBar, tabHtml } from "./diagramBar";
 import {
+  AUTOSAVE_KEY,
   DiagramEvent,
   diagramSettings,
+  isAutosaveOn,
+  isOpenHere,
   onDiagramEvent,
   onDiagramSetting,
   readDraft,
@@ -30,8 +34,9 @@ import {
   uploadDraft,
   writeDraft,
 } from "./diagramStore";
-import { appFolder } from "./engine";
-import { DiagramInfo, FromApp, HOST_API, HOST_CHANNEL, ToApp } from "./hostMessages";
+import { appFolder, engine, inExtension } from "./engine";
+import { DiagramInfo, FromApp, HOST_API, HOST_CHANNEL, HostLogo, ToApp } from "./hostMessages";
+import { pullDiagramSettings } from "./settingsSync";
 
 /**
  * The tab of one diagram: the diagram application in a webview, and the bar above it.
@@ -40,6 +45,9 @@ import { DiagramInfo, FromApp, HOST_API, HOST_CHANNEL, ToApp } from "./hostMessa
  * cloud when two seconds pass without another one, so nothing is lost when the connection or the IDE stops. When
  * somebody else stored a newer revision, the application gets it, joins it with the edits made here, and sends the
  * result, which is then stored on the newest revision. All of that runs one after the other (`run`).
+ *
+ * With autosave off, an edit is only written to the draft, until the user presses Save. Everything else stays the same:
+ * what others store is joined with it, and the draft is there again when the tab is opened the next time.
  */
 
 export const DIAGRAM_VIEW = "anamnesis.diagram";
@@ -88,6 +96,19 @@ export const diagramSerializer: vscode.WebviewPanelSerializer = {
 const themeNow = (): "light" | "dark" =>
   [vscode.ColorThemeKind.Light, vscode.ColorThemeKind.HighContrastLight].includes(vscode.window.activeColorTheme.kind) ? "light" : "dark";
 
+let logo: HostLogo | undefined;
+
+/** Undefined when the pictures cannot be read. The application shows nothing then. */
+function readLogo(): HostLogo | undefined {
+  const address = (theme: string) => `data:image/svg+xml;base64,${fs.readFileSync(inExtension("media", `anamnesis-${theme}.svg`)).toString("base64")}`;
+  try {
+    logo ??= { label: "Anamnesis Cloud", light: address("light"), dark: address("dark") };
+  } catch (err) {
+    console.error("[Anamnesis] logo:", err instanceof Error ? err.message : err);
+  }
+  return logo;
+}
+
 const FILTER_NAMES: Record<string, string> = { png: "PNG picture", svg: "SVG picture", pdf: "PDF", md: "Markdown", json: "JSON", gif: "Animated GIF", mp4: "MP4 video" };
 
 export class DiagramTab {
@@ -96,7 +117,7 @@ export class DiagramTab {
   /** The newest edit that is not stored yet. It is in the draft file as well. */
   private change: Change | undefined;
   private changedSince = 0;
-  /** The tab was opened without a connection, so what the application took for the stored state is a draft. */
+  /** The tab was opened with a draft, so what the application took for the stored state is that draft. */
   private isOnDraft = false;
   private round = 0;
   /** The application is on the screen and listens. */
@@ -123,7 +144,7 @@ export class DiagramTab {
   ) {
     tabs.add(this);
     this.registration = registerTab(id, this);
-    this.bar = { id, label: "", status: "Loading…", tone: "busy", canOlder: false, canNewer: false, isPicking: false };
+    this.bar = { id, label: "", status: "Loading…", tone: "busy", canOlder: false, canNewer: false, isPicking: false, isAutosave: isAutosaveOn(), canSave: false };
     panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.file(appFolder())] };
     const poll = setInterval(() => this.look(), LOOK_EVERY_MS);
     this.subscriptions.push(
@@ -133,7 +154,10 @@ export class DiagramTab {
       vscode.window.onDidChangeWindowState(({ focused }) => focused && this.look()),
       vscode.window.onDidChangeActiveColorTheme(() => this.post({ type: "ide-theme", theme: themeNow() })),
       onDiagramSetting((key, value) => {
-        if (this.lastSettings.get(key) !== value) this.post({ type: "setting", key, value });
+        if (key === AUTOSAVE_KEY) return this.autosaveChanged();
+        if (this.lastSettings.get(key) === value) return;
+        this.lastSettings.set(key, value);
+        this.post({ type: "setting", key, value });
       }),
       onDiagramEvent((event) => this.follow(event)),
       onDidChangeMode(({ mode }) => mode === "cloud" && this.look()),
@@ -158,8 +182,14 @@ export class DiagramTab {
     if (this.isReady) this.showNow();
   }
 
-  /** Stores what was changed until now. */
+  /** Stores what was changed until now, unless the user wants to do that. */
   async flush(): Promise<void> {
+    await this.flushApp();
+    await this.run(() => (isAutosaveOn() ? this.store() : undefined));
+  }
+
+  /** Stores what was changed until now, because the user asks for it. */
+  async save(): Promise<void> {
     await this.flushApp();
     await this.run(() => this.store());
   }
@@ -169,6 +199,12 @@ export class DiagramTab {
     if (!this.isReady) return this.render();
     if (this.shown !== undefined) return this.showRevision(undefined);
     await this.flush();
+    if (this.isHolding) {
+      const answer = await vscode.window.showWarningMessage(`"${this.row?.name}" has changes that are not saved.`, { modal: true, detail: "Reloading shows the diagram as it is stored in Anamnesis." }, "Save", "Discard Changes");
+      if (answer === "Save") await this.save();
+      else if (answer) await this.run(() => this.openNewest());
+      else return;
+    }
     await this.run(() => this.takeNewest(true));
   }
 
@@ -207,7 +243,7 @@ export class DiagramTab {
   private tell(change: Partial<Pick<BarState, "status" | "tone" | "version" | "isPicking" | "note">>): void {
     if (this.isClosed) return;
     const row = this.row;
-    this.panel.title = row?.name ?? "Diagram";
+    this.panel.title = `${this.isHolding ? "● " : ""}${row?.name ?? "Diagram"}`;
     this.bar = {
       ...this.bar,
       ...change,
@@ -215,12 +251,32 @@ export class DiagramTab {
       label: row ? `${row.projectName} / ${row.name} · revision ${row.revision}` : "",
       canOlder: !this.isOldest && (this.shown ?? row?.revision ?? 1) > 1,
       canNewer: this.shown !== undefined,
+      isAutosave: isAutosaveOn(),
+      canSave: this.change !== undefined,
     };
     void this.panel.webview.postMessage({ channel: BAR_CHANNEL, state: this.bar });
   }
 
   private tellSaved(): void {
     this.tell({ status: isLocalId(this.id) ? "Saved on this machine, not uploaded yet" : "Saved", tone: "good" });
+  }
+
+  /** There are changes that wait for the user to save them. */
+  private get isHolding(): boolean {
+    return this.change !== undefined && !isAutosaveOn();
+  }
+
+  private tellHeld(): void {
+    this.tell({ status: "Not saved", tone: "warning" });
+  }
+
+  private autosaveChanged(): void {
+    clearTimeout(this.saveTimer);
+    if (!this.change) return this.tell({});
+    this.keepDraft();
+    if (this.isHolding) return this.tellHeld();
+    this.tell({ status: "Saving…", tone: "busy" });
+    void this.run(() => this.store());
   }
 
   private info = (row: DiagramRow): DiagramInfo => ({ id: row._id, project: row.projectName, revision: row.revision });
@@ -232,10 +288,12 @@ export class DiagramTab {
     this.round = 0;
     let document: string;
     try {
-      this.row = await uploadDraft(this.id);
-      this.change = undefined;
-      this.isOnDraft = false;
-      document = this.row.document;
+      const held = isAutosaveOn() ? undefined : readDraft(this.id);
+      this.row = held ? await fetchDiagram(this.id) : await uploadDraft(this.id);
+      this.isOnDraft = held !== undefined;
+      document = !held ? this.row.document : held.baseRevision === this.row.revision ? held.document : engine().merge(held.base, held.document, this.row.document).document;
+      this.change = held && { type: "change", document, name: engine().summarize(document).name, sequence: 0, round: 0 };
+      this.keepDraft();
     } catch (err) {
       const draft = readDraft(this.id);
       if (isApiStatus(err, 404)) return this.tell({ note: "This diagram does not exist any more.", status: "", tone: "error" });
@@ -252,8 +310,9 @@ export class DiagramTab {
         return this.tell({ note: `The diagram could not be loaded. ${reason}`, status: "", tone: "error" });
       }
     }
-    this.post({ type: "init", settings: diagramSettings(), ideTheme: themeNow(), document, info: this.info(this.row), isReadOnly: false });
-    if (this.change) this.tellWaiting();
+    this.post({ type: "init", settings: diagramSettings(), ideTheme: themeNow(), logo: readLogo(), document, info: this.info(this.row), isReadOnly: false });
+    if (this.isHolding) this.tellHeld();
+    else if (this.change) this.tellWaiting();
     else this.tellSaved();
   }
 
@@ -277,15 +336,16 @@ export class DiagramTab {
     if (!this.change) this.changedSince = Date.now();
     this.change = change;
     this.keepDraft();
-    this.tell({ status: "Saving…", tone: "busy" });
     clearTimeout(this.saveTimer);
+    if (this.isHolding) return this.tellHeld();
+    this.tell({ status: "Saving…", tone: "busy" });
     this.saveTimer = setTimeout(() => void this.run(() => this.store()), Math.max(0, Math.min(SAVE_DELAY_MS, this.changedSince + SAVE_AT_LEAST_MS - Date.now())));
   }
 
   private keepDraft(): void {
     if (!this.row || !this.change) return;
     const { document, revision, projectName, name } = this.row;
-    writeDraft({ id: this.id, base: document, baseRevision: revision, document: this.change.document, projectName, name });
+    writeDraft({ id: this.id, base: document, baseRevision: revision, document: this.change.document, projectName, name, isHeld: !isAutosaveOn() });
   }
 
   private tellWaiting(): void {
@@ -333,7 +393,7 @@ export class DiagramTab {
 
   private async takeNewest(isAsked = false): Promise<void> {
     if (!this.isReady || !this.row) return;
-    if (this.isOnDraft) return this.store();
+    if (this.isOnDraft && !this.isHolding) return this.store();
     let newest: DiagramDetail | undefined;
     try {
       newest = isAsked ? await fetchDiagram(this.id) : await fetchDiagramIfNewer(this.id, this.row.revision);
@@ -352,7 +412,20 @@ export class DiagramTab {
       this.row = { ...this.row, projectName: newest.projectName, name: newest.name };
       return this.tell({});
     }
-    await this.handOver(newest);
+    await (this.isOnDraft ? this.joinDraft(newest) : this.handOver(newest));
+  }
+
+  /** The application does not know what the draft began with, so a newer state is joined with it here. */
+  private async joinDraft(newest: DiagramDetail): Promise<void> {
+    await this.flushApp();
+    const { row, change } = this;
+    if (!row || !change) return this.handOver(newest);
+    const { document } = engine().merge(row.document, change.document, newest.document);
+    this.row = newest;
+    this.change = { ...change, document, round: ++this.round };
+    this.keepDraft();
+    this.post({ type: "remote", document, info: this.info(newest), round: this.round, author: newest.updatedSource === "mcp" ? "ai" : "user" });
+    this.tellHeld();
   }
 
   /** Gives the application a newer state, which it joins with what was changed here. */
@@ -389,12 +462,17 @@ export class DiagramTab {
   /** The diagram was made on this machine and is in the cloud now. */
   private async moveTo(id: string): Promise<void> {
     await this.flushApp();
-    const change = this.change as Change | undefined;
-    removeDraft(this.id);
+    const change = this.isHolding ? undefined : this.change;
+    if (!this.isHolding) removeDraft(this.id);
     this.registration.dispose();
     this.registration = registerTab(id, this);
+    const before = this.id;
     this.id = id;
     let newest = await fetchDiagram(id);
+    if (this.isHolding) {
+      await (this.isOnDraft ? this.joinDraft(newest) : this.handOver(newest));
+      return void removeDraft(before);
+    }
     if (change) newest = { ...newest, ...(await saveDocument(id, { document: change.document, baseRevision: newest.revision, source: "ide" })), document: change.document };
     await this.handOver(newest);
   }
@@ -402,8 +480,10 @@ export class DiagramTab {
   /** Looks for changes of other machines, and tries again to store what could not be stored. */
   private look(): void {
     if (!this.isReady) return;
-    if (this.change) void this.run(() => this.store());
-    else if (this.panel.visible && vscode.window.state.focused) void this.run(() => this.takeNewest());
+    const isSeen = this.panel.visible && vscode.window.state.focused;
+    if (isSeen) pullDiagramSettings();
+    if (this.change && !this.isHolding) void this.run(() => this.store());
+    else if (isSeen) void this.run(() => this.takeNewest());
   }
 
   // ---------------------------------------------------------------- earlier versions
@@ -413,17 +493,10 @@ export class DiagramTab {
     if (this.shown === undefined) await this.flush();
     await this.run(async () => {
       if (!this.row) return;
-      if (this.change) return this.tell({ status: "Your last change is not stored yet, so earlier versions cannot be shown", tone: "warning" });
+      if (this.change) return this.tell({ status: this.isHolding ? "Save your changes first. Then earlier versions can be shown" : "Your last change is not stored yet, so earlier versions cannot be shown", tone: "warning" });
       this.tell({ status: "Loading…", tone: "busy" });
       this.isOldest = false;
-      if (revision === undefined || revision === this.row.revision) {
-        this.row = await fetchDiagram(this.id);
-        this.shown = undefined;
-        this.round = 0;
-        this.post({ type: "open", document: this.row.document, info: this.info(this.row), isReadOnly: false });
-        this.tell({ version: undefined });
-        return this.tellSaved();
-      }
+      if (revision === undefined || revision === this.row.revision) return this.openNewest();
       const version = await fetchDiagramVersion(this.id, revision);
       this.shown = revision;
       this.round = 0;
@@ -434,6 +507,19 @@ export class DiagramTab {
         tone: "good",
       });
     });
+  }
+
+  /** Shows the stored state, without anything that was changed here and not stored. */
+  private async openNewest(): Promise<void> {
+    this.row = await fetchDiagram(this.id);
+    this.change = undefined;
+    this.isOnDraft = false;
+    removeDraft(this.id);
+    this.shown = undefined;
+    this.round = 0;
+    this.post({ type: "open", document: this.row.document, info: this.info(this.row), isReadOnly: false });
+    this.tell({ version: undefined });
+    this.tellSaved();
   }
 
   private async step(direction: "older" | "newer"): Promise<void> {
@@ -472,6 +558,10 @@ export class DiagramTab {
         return this.reload();
       case "reload-app":
         return this.reloadApp();
+      case "autosave":
+        return saveDiagramSetting(AUTOSAVE_KEY, isAutosaveOn() ? "off" : "on");
+      case "save":
+        return this.save();
       case "retry":
         return this.render();
       case "older":
@@ -504,6 +594,8 @@ export class DiagramTab {
       case "setting":
         this.lastSettings.set(message.key, message.value);
         return saveDiagramSetting(message.key, message.value);
+      case "save":
+        return this.save();
       case "picking":
         return this.tell({ isPicking: message.isOn });
       case "copy-text":
@@ -584,8 +676,28 @@ export class DiagramTab {
     for (const subscription of this.subscriptions) subscription.dispose();
     for (const done of this.flushes.values()) done();
     // The last edits are in the draft.
-    if (this.change && getModeState().reason !== "unreachable") {
+    if (this.isHolding) void this.askToSave();
+    else if (this.change && getModeState().reason !== "unreachable") {
       void this.queue.then(() => uploadDraft(this.id)).catch((err) => console.error("[Anamnesis] diagram not stored after closing its tab:", err instanceof Error ? err.message : err));
+    }
+  }
+
+  /** The IDE closes a tab without asking. Without an answer the draft stays, and is there when the tab is opened again. */
+  private async askToSave(): Promise<void> {
+    const name = this.row?.name ?? "The diagram";
+    const answer = await vscode.window.showWarningMessage(
+      `Do you want to save the changes to "${name}"?`,
+      { modal: true, detail: "Autosave is off. With Cancel they are kept on this machine, and are there when you open the diagram again." },
+      "Save",
+      "Discard Changes"
+    );
+    // Opened again in the meantime: the new tab has the changes.
+    if (!answer || isOpenHere(this.id)) return;
+    if (answer !== "Save") return void removeDraft(this.id);
+    try {
+      await uploadDraft(this.id);
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Anamnesis: "${name}" is not saved: ${err instanceof Error ? err.message : err}. The changes are kept on this machine.`);
     }
   }
 }

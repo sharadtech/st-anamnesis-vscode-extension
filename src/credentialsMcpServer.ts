@@ -344,6 +344,8 @@ function createDiagramServer(port: number): McpServer {
     { instructions: "Draws and changes architecture, sequence and UML diagrams of the user as text. Read diagram_guide before the first diagram." }
   );
   const tools = diagramTools({
+    app: identity.app,
+    servedBy,
     previewUrl: (row, document, elements) => createPreview(port, { document, elements, info: { id: row._id, project: row.projectName, revision: row.revision } }),
   });
   // The types of the SDK for a list of tools with different parameters are too deep for the compiler.
@@ -624,6 +626,12 @@ function currentInfo(): CredentialsMcpInfo | undefined {
     shared: sharedUnavailable ? undefined : endpoint(SHARED_PORT),
   };
 }
+
+/**
+ * Port that agents started by this IDE use for its diagrams. Known before the gateway runs, because Claude Code can
+ * be started earlier than that.
+ */
+export const expectedAppPort = (): number => appSlot.port ?? appPortOrder().order[0];
 
 export function getCredentialsMcpInfo(): CredentialsMcpInfo | undefined {
   return currentInfo();
