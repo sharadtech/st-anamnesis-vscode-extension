@@ -189,8 +189,8 @@ export function diagramTools(context: DiagramToolsContext): DiagramTool[] {
       name: "diagram_guide",
       description:
         "How to write a diagram as text: a short guide with examples. Read the topic `basics` once before you create or change a diagram, " +
-        "then the topic for its kind (architecture, sequence, uml). `editing` explains the ops of edit_diagram.",
-      inputSchema: { topic: z.string().optional().describe("basics (default), architecture, sequence, uml, style, animation, shapes, editing") },
+        "then the topic for its kind (architecture, sequence, uml, floor-plans). `editing` explains the ops of edit_diagram.",
+      inputSchema: { topic: z.string().optional().describe("basics (default), architecture, sequence, uml, style, animation, shapes, floor-plans, editing") },
       run: async ({ topic }) => ({ content: [{ type: "text", text: engine().guide(topic) + presetGuide() }] }),
     },
     {
