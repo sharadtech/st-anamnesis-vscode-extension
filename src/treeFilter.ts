@@ -12,7 +12,7 @@ import * as vscode from "vscode";
  */
 export class TreeFilter {
   private _text: string;
-  private _view: vscode.TreeView<unknown> | undefined;
+  private _view: { description?: string } | undefined;
   private _viewId: string | undefined;
   private _debounce: NodeJS.Timeout | undefined;
 
@@ -22,9 +22,7 @@ export class TreeFilter {
     readonly key: string,
     /** Plural noun shown in the input box, e.g. "knowledge graphs". */
     readonly noun: string,
-    private readonly onChange: () => void,
-    /** Runs before the find box opens. It knows only rows that were loaded, so a tree opens its rows here. */
-    private readonly beforeFind?: () => Promise<void>
+    private readonly onChange: () => void
   ) {
     this._text = state.get<string>(this.stateKey, "") ?? "";
     void this.updateContext();
@@ -42,7 +40,7 @@ export class TreeFilter {
     return this._text.trim().length > 0;
   }
 
-  attach(view: vscode.TreeView<unknown>, viewId: string): void {
+  attach(view: { description?: string }, viewId: string): void {
     this._view = view;
     this._viewId = viewId;
   }
@@ -55,7 +53,6 @@ export class TreeFilter {
     }
     try {
       await vscode.commands.executeCommand(`${this._viewId}.focus`);
-      await this.beforeFind?.();
       await vscode.commands.executeCommand("list.find");
     } catch {
       this.prompt();

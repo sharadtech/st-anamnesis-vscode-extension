@@ -55,6 +55,7 @@ module.exports = {
     },
     getConfiguration: () => ({ get: (k) => cfg[k] }),
     onDidChangeConfiguration: () => ({ dispose() {} }),
+    registerTextDocumentContentProvider: none,
   },
   window: {
     state: { focused: true },
@@ -67,10 +68,14 @@ module.exports = {
     setStatusBarMessage: say,
     showSaveDialog: async () => ui.answers.save,
     showOpenDialog: async () => ui.answers.open,
+    showQuickPick: async (items, options) => ui.answers.pick?.(await items, options),
     createWebviewPanel: (...args) => ui.createPanel(...args),
+    registerWebviewViewProvider: (id, provider) => ((ui.views = { ...ui.views, [id]: provider }), none()),
+    registerWebviewPanelSerializer: none,
     createInputBox: () => (globalThis.__anamnesisInputBox?.() ?? { show() {}, hide() {}, dispose() {}, onDidChangeValue() {}, onDidAccept() {}, onDidHide() {} }),
   },
   commands: {
+    registerCommand: (id, run) => ((ui.commands = { ...ui.commands, [id]: run }), none()),
     executeCommand: (...args) => (globalThis.__anamnesisExec ? globalThis.__anamnesisExec(...args) : Promise.resolve(undefined)),
   },
   env: {

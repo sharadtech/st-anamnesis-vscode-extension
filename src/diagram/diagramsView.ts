@@ -10,14 +10,14 @@ import {
   fetchDiagrams,
   fetchDiagramVersion,
   fetchDiagramVersions,
-  fetchProjects,
   isLocalId,
   resetDiagramSupport,
 } from "../api";
 import { getCredentialsMcpInfo, getGatewayIdentity } from "../credentialsMcpServer";
 import { getModeState } from "../mode";
 import { TreeFilter } from "../treeFilter";
-import { filtered, localSuffix, MessageTreeItem, noMatch } from "../treeItems";
+import { filtered, localSuffix } from "../treeItems";
+import { DiagramLine, FromList, listHtml, ListState, MessageLine, ProjectLine, ToList } from "./diagramList";
 import { activeTab, DIAGRAM_VIEW, diagramSerializer, openDiagram } from "./diagramPanel";
 import {
   addDiagram,
@@ -25,6 +25,7 @@ import {
   flushTab,
   isOpenHere,
   onDiagramEvent,
+  onDiagramSetting,
   onUnsaved,
   readDraft,
   referenceOf,
@@ -36,7 +37,9 @@ import {
 } from "./diagramStore";
 import { diagramAppVersion, engine, explain } from "./engine";
 import { createPreview } from "./previewPage";
-import { resetDiagramSettingsSync, syncDiagramSettings, watchDiagramSettings } from "./settingsSync";
+import { forgetProject, keepProject, projectFolders, projectKey, PROJECTS_KEY, renameFolder } from "./projectFolders";
+import { askNewProject } from "./projectPanel";
+import { pullDiagramSettings, resetDiagramSettingsSync, syncDiagramSettings, watchDiagramSettings } from "./settingsSync";
 
 /** The accordion "AI Diagrams" of the sidebar, and the commands for diagrams. */
 
@@ -44,53 +47,34 @@ const VIEW = "anamnesis.aiDiagrams";
 const VERSION_SCHEME = "anamnesis-diagram";
 export const DIAGRAM_EXAMPLE = "Use Anamnesis to draw the architecture of this project";
 
+const UNTITLED = "Untitled";
+const MAX_NAME = 200;
+
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const authorOf = (source?: string) => (source === "mcp" ? "AI" : source === "restore" ? "restored" : "you");
 const labelOf = (row: Pick<DiagramRow, "projectName" | "name">) => `${row.projectName} / ${row.name}`;
 const fileNameOf = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "diagram";
 
-/** A project with its diagrams. There are no empty projects: the first diagram brings one, and the last takes it away. */
-export class DiagramProjectTreeItem extends vscode.TreeItem {
-  readonly diagrams: DiagramTreeItem[];
-
-  constructor(
-    readonly projectName: string,
-    rows: DiagramRow[],
-    isFiltered: boolean
-  ) {
-    super(projectName, vscode.TreeItemCollapsibleState.Expanded);
-    this.diagrams = rows.map((row) => new DiagramTreeItem(row, this)).sort((a, b) => compareNames(a.row.name, b.row.name));
-    // Another id while a filter is on, so that a project which the user has closed shows what was found in it.
-    this.id = `project:${projectName.toLowerCase()}${isFiltered ? ":filtered" : ""}`;
-    this.contextValue = "diagramProject";
-    this.description = plural(rows.length, "diagram");
-    this.iconPath = new vscode.ThemeIcon("folder");
-    this.tooltip = `${projectName}: ${plural(rows.length, "diagram")}`;
-  }
+function lineOf(row: DiagramRow): DiagramLine {
+  return {
+    id: diagramLine(row._id),
+    diagramId: row._id,
+    name: row.name,
+    detail: detailsOf(row),
+    tooltip: [
+      labelOf(row),
+      `${plural(row.pages, "page")} · ${plural(row.shapes, "shape")} · ${plural(row.lines, "line")} · revision ${row.revision}`,
+      row.updatedAt && `Changed ${new Date(row.updatedAt).toLocaleString()} by ${authorOf(row.updatedSource)}`,
+      row.appVersion && `Diagram app ${row.appVersion}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    isLocal: isLocalId(row._id),
+  };
 }
 
-export class DiagramTreeItem extends vscode.TreeItem {
-  constructor(
-    readonly row: DiagramRow,
-    readonly parent: DiagramProjectTreeItem
-  ) {
-    super(row.name, vscode.TreeItemCollapsibleState.None);
-    this.id = `diagram:${row._id}`;
-    this.contextValue = "diagram";
-    this.description = detailsOf(row);
-    this.iconPath = new vscode.ThemeIcon(isLocalId(row._id) ? "device-desktop" : "type-hierarchy-sub");
-    const tooltip = new vscode.MarkdownString();
-    tooltip.appendText(labelOf(row));
-    tooltip.appendMarkdown(
-      `\n\n${plural(row.pages, "page")} · ${plural(row.shapes, "shape")} · ${plural(row.lines, "line")} · revision ${row.revision}\n\n` +
-        (row.updatedAt ? `Changed ${new Date(row.updatedAt).toLocaleString()} by ${authorOf(row.updatedSource)}` : "")
-    );
-    if (row.appVersion) tooltip.appendText(`\nDiagram app ${row.appVersion}`);
-    this.tooltip = tooltip;
-    this.command = { command: "anamnesis.openDiagram", title: "Open Diagram", arguments: [this] };
-  }
-}
-
+const diagramLine = (id: string) => `diagram:${id}`;
+const projectLine = (name: string) => `project:${projectKey(name)}`;
 const compareNames = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
 
 function detailsOf(row: DiagramRow): string {
@@ -99,71 +83,150 @@ function detailsOf(row: DiagramRow): string {
   return `${plural(row.pages, "page")} · ${[authorOf(row.updatedSource), relativeTime(row.updatedAt)].filter(Boolean).join(", ")}${waiting}`;
 }
 
-/** The projects of the diagrams, by name. The server takes "Shop" and "shop" for the same project. */
-function projectsOf(rows: DiagramRow[], isFiltered: boolean): DiagramProjectTreeItem[] {
-  const projects = new Map<string, DiagramRow[]>();
+/** The folders of the user with their diagrams, by name. A diagram that an agent put into another project brings that one. */
+function projectsOf(folders: string[], rows: DiagramRow[]): ProjectLine[] {
+  const projects = new Map(folders.map((name) => [projectKey(name), { name, rows: [] as DiagramRow[] }]));
   for (const row of rows) {
-    const key = row.projectName.toLowerCase();
-    projects.set(key, [...(projects.get(key) ?? []), row]);
+    const key = projectKey(row.projectName);
+    const project = projects.get(key) ?? { name: row.projectName, rows: [] };
+    project.rows.push(row);
+    projects.set(key, project);
   }
-  return [...projects.values()].map((own) => new DiagramProjectTreeItem(own[0].projectName, own, isFiltered)).sort((a, b) => compareNames(a.projectName, b.projectName));
+  return [...projects.values()]
+    .sort((a, b) => compareNames(a.name, b.name))
+    .map(({ name, rows: own }) => {
+      const detail = own.length ? plural(own.length, "diagram") : "empty";
+      return { id: projectLine(name), name, detail, tooltip: `${name}: ${detail}`, diagrams: own.sort((a, b) => compareNames(a.name, b.name)).map(lineOf) };
+    });
 }
 
-type Item = DiagramProjectTreeItem | DiagramTreeItem | MessageTreeItem;
+/** The accordion. Its page is in diagramList.ts. */
+export class DiagramsView implements vscode.WebviewViewProvider {
+  private view: vscode.WebviewView | undefined;
+  private isReady = false;
+  private waiting: ToList[] = [];
+  private lastLoad = 0;
 
-export class DiagramsProvider implements vscode.TreeDataProvider<Item> {
-  private readonly changed = new vscode.EventEmitter<void>();
-  readonly onDidChangeTreeData = this.changed.event;
-  /** The projects that the tree shows now. */
-  projects: DiagramProjectTreeItem[] = [];
+  constructor(
+    readonly filter: TreeFilter,
+    private readonly rename: (id: string, name: string) => Promise<void>
+  ) {}
 
-  constructor(readonly filter: TreeFilter) {}
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    this.isReady = false;
+    this.filter.attach(view, VIEW);
+    view.webview.options = { enableScripts: true, localResourceRoots: [] };
+    view.webview.onDidReceiveMessage((message: FromList) => void this.receive(message));
+    // Shows what other machines did, and how long ago the changes were.
+    view.onDidChangeVisibility(() => {
+      if (!view.visible) return;
+      pullDiagramSettings();
+      this.refresh();
+    });
+    view.webview.html = listHtml();
+  }
 
   refresh(): void {
-    this.changed.fire();
+    if (this.isReady) void this.show();
   }
 
-  getTreeItem(element: Item): Item {
-    return element;
+  /** Selects a row. One that the filter hides, or that is new, is shown too. */
+  async reveal(id: string, type: "select" | "edit" = "select"): Promise<void> {
+    if (this.filter.active && !(await this.load()).projects.some((project) => project.id === id || project.diagrams.some((diagram) => diagram.id === id))) this.filter.clear();
+    this.send({ type, id });
   }
 
-  getParent(element: Item): Item | undefined {
-    return element instanceof DiagramTreeItem ? element.parent : undefined;
+  async edit(id: string): Promise<void> {
+    await this.focus();
+    await this.reveal(id, "edit");
   }
 
-  async getChildren(element?: Item): Promise<Item[]> {
-    if (element) return element instanceof DiagramProjectTreeItem ? element.diagrams : [];
+  async focus(): Promise<void> {
+    await vscode.commands.executeCommand(`${VIEW}.focus`);
+  }
+
+  async find(): Promise<void> {
+    await this.focus();
+    this.send({ type: "find" });
+  }
+
+  collapse(): void {
+    this.send({ type: "collapse" });
+  }
+
+  private send(message: ToList): void {
+    if (this.isReady) void this.view?.webview.postMessage(message);
+    else this.waiting.push(message);
+  }
+
+  private async show(): Promise<void> {
+    const load = ++this.lastLoad;
+    const state = await this.load();
+    if (load === this.lastLoad) this.send({ type: "state", ...state });
+  }
+
+  async load(): Promise<ListState> {
+    const filter = this.filter.active ? this.filter.text.trim() : "";
+    const message = (icon: MessageLine["icon"], text: string, detail = "", example?: string): ListState => ({ projects: [], messages: [{ icon, text, detail, example }], filter });
     try {
       const rows = await fetchDiagrams();
-      this.projects = [];
-      const early = diagramsSupported()
-        ? []
-        : [new MessageTreeItem("old-server", "Kept on this machine", "Anamnesis Cloud does not store diagrams yet. They are uploaded when it does.", "info")];
-      if (!rows.length) {
-        this.filter.report(0, 0);
-        const example = new MessageTreeItem("none", "No diagrams yet", `Ask your AI chat: "${DIAGRAM_EXAMPLE}"`, "info");
-        example.tooltip = `Click to copy: ${DIAGRAM_EXAMPLE}`;
-        example.command = { command: "anamnesis.copyDiagramExample", title: "Copy Example" };
-        return [example, ...early];
-      }
+      const folders = projectFolders();
       // A word of the filter may be in the name of the project or in what stands beside a diagram.
-      const shown = filtered(this.filter, rows, (row) => [labelOf(row), detailsOf(row)]);
-      this.projects = projectsOf(shown, this.filter.active);
-      return [...(shown.length ? this.projects : [noMatch(this.filter)]), ...early];
+      const projects = projectsOf(
+        folders.filter((name) => this.filter.matches(name)),
+        filtered(this.filter, rows, (row) => [labelOf(row), detailsOf(row)])
+      );
+      const state: ListState =
+        !rows.length && !folders.length
+          ? message("info", "No diagrams yet", `Press + for a project, or ask your AI chat: "${DIAGRAM_EXAMPLE}"`, DIAGRAM_EXAMPLE)
+          : projects.length
+            ? { projects, messages: [], filter }
+            : message("filter", this.filter.noMatchText());
+      if (!diagramsSupported()) state.messages.push({ icon: "info", text: "Kept on this machine", detail: "Anamnesis Cloud does not store diagrams yet. They are uploaded when it does." });
+      return state;
     } catch (err) {
-      return [new MessageTreeItem("load-failed", "Could not load diagrams", err instanceof Error ? err.message : String(err), "error")];
+      return message("error", "Could not load diagrams", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async receive(message: FromList): Promise<void> {
+    if (message.type === "ready") {
+      this.isReady = true;
+      await this.show();
+      for (const one of this.waiting.splice(0)) this.send(one);
+    } else if (message.type === "command") {
+      await vscode.commands.executeCommand(LIST_COMMANDS[message.command], message.target);
+    } else if (message.type === "filter") {
+      this.filter.set(message.text);
+    } else if (message.type === "rename") {
+      await this.rename(message.id, message.name.trim());
+      this.refresh();
     }
   }
 }
+
+const LIST_COMMANDS = {
+  open: "anamnesis.openDiagram",
+  copy: "anamnesis.copyDiagramName",
+  delete: "anamnesis.deleteDiagram",
+  new: "anamnesis.newDiagram",
+  example: "anamnesis.copyDiagramExample",
+};
 
 // ---------------------------------------------------------------- questions to the user
 
 /** The diagram of a row, of the tab in front, or one that the user picks. */
 async function targetOf(item: unknown): Promise<DiagramRow | undefined> {
-  if (item instanceof DiagramTreeItem) return item.row;
+  const { diagramId } = (item ?? {}) as { diagramId?: unknown };
   const tab = activeTab();
-  if (tab?.stored) return tab.stored;
+  if (!diagramId && tab?.stored) return tab.stored;
   const rows = await fetchDiagrams();
+  if (diagramId) {
+    const row = rows.find(({ _id }) => _id === diagramId);
+    if (!row) throw new Error("this diagram does not exist any more.");
+    return row;
+  }
   if (!rows.length) {
     void vscode.window.showInformationMessage("Anamnesis: there are no diagrams yet.");
     return undefined;
@@ -175,18 +238,35 @@ async function targetOf(item: unknown): Promise<DiagramRow | undefined> {
   return picked?.row;
 }
 
-const checkName = (value: string) => (!value.trim() ? "Type a name" : value.trim().length > 200 ? "At most 200 characters" : undefined);
+const projectOf = (item: unknown): string | undefined => {
+  const { projectName } = (item ?? {}) as { projectName?: unknown };
+  return typeof projectName === "string" ? projectName : undefined;
+};
 
-/** The projects of the account and of the diagrams, or a new name. */
+/** The names of the projects in the list. */
+const projectNames = async (): Promise<string[]> => projectsOf(projectFolders(), await fetchDiagrams()).map(({ name }) => name);
+
+async function problemOfProject(name: string): Promise<string | undefined> {
+  if (!name) return "Type a name for the project.";
+  if (name.length > MAX_NAME) return `A name has at most ${MAX_NAME} characters.`;
+  const taken = (await projectNames()).find((one) => projectKey(one) === projectKey(name));
+  return taken && `There is already a project "${taken}".`;
+}
+
+/** Asks for a name in a tab, and adds the project to the list. */
+async function newProject(): Promise<string | undefined> {
+  const name = await askNewProject(problemOfProject);
+  if (name) keepProject(name);
+  return name;
+}
+
+/** A project of the list, or a new one. */
 async function askProject(title: string, current?: string): Promise<string | undefined> {
-  const [graphs, rows] = await Promise.all([fetchProjects().catch(() => ({ projects: [] })), fetchDiagrams().catch(() => [])]);
-  const graphNames = graphs.projects.map((project) => String(project.project_name || project.graph_tag || ""));
-  const folder = vscode.workspace.workspaceFolders?.[0]?.name;
-  const names = [...new Set([...rows.map((row) => row.projectName), ...graphNames, ...(folder ? [folder] : [])])].filter((name) => name && name !== current).sort((a, b) => a.localeCompare(b));
-  const other = "$(add) Another project…";
-  const picked = await vscode.window.showQuickPick([other, ...names], { title, placeHolder: "Project" });
-  if (picked !== other) return picked;
-  return (await vscode.window.showInputBox({ title, prompt: "Name of the project", value: folder, validateInput: checkName }))?.trim();
+  const names = (await projectNames()).filter((name) => current === undefined || projectKey(name) !== projectKey(current));
+  if (!names.length) return newProject();
+  const other = "$(new-folder) New project…";
+  const picked = await vscode.window.showQuickPick([...names, other], { title, placeHolder: "Project" });
+  return picked === other ? newProject() : picked;
 }
 
 async function pickVersion(row: DiagramRow, placeHolder: string): Promise<DiagramVersionMeta | undefined> {
@@ -210,55 +290,87 @@ async function pickVersion(row: DiagramRow, placeHolder: string): Promise<Diagra
 
 // ---------------------------------------------------------------- commands
 
-/** Stores a new diagram and opens it. Asks for another name when this one is taken. */
-async function addAndOpen(projectName: string, name: string, document: string): Promise<void> {
-  try {
-    const saved = await addDiagram({ projectName, name, document, source: "ide" });
-    openDiagram(saved._id);
-  } catch (err) {
-    if (diagramConflictOf(err)?.reason !== "name") throw err;
-    const other = await vscode.window.showInputBox({ title: `"${projectName}" already has a diagram "${name}"`, prompt: "Another name", value: `${name} 2`, validateInput: checkName });
-    if (other) await addAndOpen(projectName, other.trim(), engine().rename(document, other.trim()));
+/** Stores a new diagram and opens it. When the name is taken, it gets a number: `nameOf(0)` is the name without one. */
+async function addAndOpen(projectName: string, nameOf: (n: number) => string, documentOf: (name: string) => string): Promise<string> {
+  const own = (await fetchDiagrams()).filter((row) => projectKey(row.projectName) === projectKey(projectName));
+  const taken = new Set(own.map((row) => row.name.toLowerCase()));
+  for (let n = 0; ; n++) {
+    const name = nameOf(n);
+    if (taken.has(name.toLowerCase())) continue;
+    try {
+      const { _id } = await addDiagram({ projectName, name, document: documentOf(name), source: "ide" });
+      openDiagram(_id);
+      return diagramLine(_id);
+    } catch (err) {
+      // Another window or an agent took the name meanwhile.
+      if (diagramConflictOf(err)?.reason !== "name" || n > 1_000) throw err;
+    }
   }
 }
 
-/** In the project of a row, or in one that the user chooses. */
-async function newDiagram(item: unknown): Promise<void> {
-  const project = item instanceof DiagramProjectTreeItem ? item.projectName : await askProject("New diagram");
-  if (!project) return;
-  const name = (await vscode.window.showInputBox({ title: `New diagram in ${project}`, prompt: "Name of the diagram", value: "Architecture", validateInput: checkName }))?.trim();
-  if (name) await addAndOpen(project, name, engine().createEmpty(name).document);
+/** "Login", "Login 2", "Login 3" */
+const numbered = (name: string) => (n: number) => (n ? `${name.slice(0, MAX_NAME - 5)} ${n + 1}` : name.slice(0, MAX_NAME));
+
+/** In the project of a row, of the diagram in front, or in one that the user chooses. The name is changed in the tab or in the list. */
+async function newDiagram(item: unknown): Promise<string | undefined> {
+  const project = projectOf(item) ?? activeTab()?.stored?.projectName ?? (await askProject("New diagram"));
+  return project && addAndOpen(project, (n) => (n ? `${UNTITLED}-${n}` : UNTITLED), (name) => engine().createEmpty(name).document);
 }
 
-async function importDiagram(item: unknown): Promise<void> {
+async function importDiagram(item: unknown): Promise<string | undefined> {
   const [file] = (await vscode.window.showOpenDialog({ title: "Import a diagram", filters: { "Diagrams (JSON, Markdown)": ["json", "md"], "All files": ["*"] } })) ?? [];
   if (!file) return;
   const contents = Buffer.from(await vscode.workspace.fs.readFile(file)).toString("utf-8");
   const fileName = path.basename(file.fsPath);
   const { document, summary } = engine().openFile(contents, fileName);
-  const project = item instanceof DiagramProjectTreeItem ? item.projectName : await askProject(`Import ${fileName}`);
-  if (project) await addAndOpen(project, summary.name.trim() || fileName.replace(/(\.arc)?\.\w+$/, ""), document);
-}
-
-async function rename(row: DiagramRow): Promise<void> {
-  const name = (await vscode.window.showInputBox({ title: `Rename ${labelOf(row)}`, value: row.name, validateInput: checkName }))?.trim();
-  if (name && name !== row.name) await renameDiagram(row._id, { name });
+  const project = projectOf(item) ?? (await askProject(`Import ${fileName}`));
+  const original = summary.name.trim() || fileName.replace(/(\.arc)?\.\w+$/, "");
+  return project && addAndOpen(project, numbered(original), (name) => (name === summary.name ? document : engine().rename(document, name)));
 }
 
 async function move(row: DiagramRow): Promise<void> {
   const projectName = await askProject(`Move "${row.name}" to another project`, row.projectName);
-  if (projectName) await renameDiagram(row._id, { projectName });
+  if (!projectName) return;
+  await renameDiagram(row._id, { projectName });
+  keepProject(row.projectName);
 }
 
-async function duplicate(row: DiagramRow): Promise<void> {
+async function duplicate(row: DiagramRow): Promise<string> {
   const { document } = await fetchShown(row._id);
-  const name = (await vscode.window.showInputBox({ title: `Duplicate ${labelOf(row)}`, prompt: "Name of the copy", value: `${row.name} copy`, validateInput: checkName }))?.trim();
-  if (name) await addAndOpen(row.projectName, name, engine().rename(document, name));
+  return addAndOpen(row.projectName, numbered(`${row.name.slice(0, MAX_NAME - 10)} copy`), (name) => engine().rename(document, name));
+}
+
+/** Without the cloud only a part of the diagrams is known, and the rest would stay behind in the old project. */
+function requireAllDiagrams(): void {
+  if (getModeState().reason === "unreachable") throw new Error("Anamnesis Cloud cannot be reached at the moment, so projects cannot be renamed or deleted.");
+}
+
+const diagramsOf = async (projectName: string): Promise<DiagramRow[]> => (await fetchDiagrams()).filter((row) => projectKey(row.projectName) === projectKey(projectName));
+
+async function renameProject(from: string, to: string): Promise<void> {
+  requireAllDiagrams();
+  const problem = projectKey(from) === projectKey(to) ? undefined : await problemOfProject(to);
+  if (problem) throw new Error(problem);
+  for (const row of await diagramsOf(from)) await renameDiagram(row._id, { projectName: to });
+  renameFolder(from, to);
+}
+
+async function removeProject(item: unknown): Promise<void> {
+  const name = projectOf(item) ?? (await vscode.window.showQuickPick(await projectNames(), { title: "Delete a project", placeHolder: "Project" }));
+  if (!name) return;
+  requireAllDiagrams();
+  const rows = await diagramsOf(name);
+  const text = rows.length ? `Delete the project "${name}" with ${plural(rows.length, "diagram")} and all of their versions?` : `Delete the project "${name}"?`;
+  if ((await vscode.window.showWarningMessage(text, { modal: true }, "Delete")) !== "Delete") return;
+  for (const row of rows) await removeDiagram(row._id);
+  forgetProject(name);
 }
 
 async function remove(row: DiagramRow): Promise<void> {
   const answer = await vscode.window.showWarningMessage(`Delete the diagram "${labelOf(row)}" and all of its versions?`, { modal: true }, "Delete");
-  if (answer === "Delete") await removeDiagram(row._id);
+  if (answer !== "Delete") return;
+  await removeDiagram(row._id);
+  keepProject(row.projectName);
 }
 
 async function exportDiagram(row: DiagramRow): Promise<void> {
@@ -323,9 +435,8 @@ async function moreActions(): Promise<void> {
       act("$(list-flat) Copy as text", async () => vscode.env.clipboard.writeText(engine().toText(tab.document ?? "", { isMarkdown: true }))),
       act("$(diff) Compare with an earlier version…", () => compare(row)),
       act("$(discard) Restore an earlier version…", () => restore(row)),
-      act("$(edit) Rename…", () => rename(row)),
       act("$(folder) Move to another project…", () => move(row)),
-      act("$(files) Duplicate…", () => duplicate(row)),
+      act("$(files) Duplicate", () => duplicate(row)),
       act("$(globe) Open preview in browser", () => openPreview(row)),
       act("$(refresh) Reload app", () => tab.reloadApp()),
       act("$(tools) Open Developer Tools", () => vscode.commands.executeCommand("workbench.action.webview.openDeveloperTools")),
@@ -346,22 +457,40 @@ export interface DiagramsPart {
 }
 
 export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart {
-  const filter = new TreeFilter(context.globalState, "aiDiagrams", "diagrams", () => provider.refresh(), async () => {
-    for (const project of provider.projects) await view.reveal(project, { select: false, focus: false, expand: true });
-  });
-  const provider = new DiagramsProvider(filter);
-  const view = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: true });
-  filter.attach(view, VIEW);
+  const filter = new TreeFilter(context.globalState, "aiDiagrams", "diagrams", () => view.refresh());
+  const explainToUser = (err: unknown) => {
+    const conflict = diagramConflictOf(err);
+    const text = conflict?.reason === "name" ? `"${conflict.projectName}" already has a diagram "${conflict.name}".` : explain(err);
+    void vscode.window.showErrorMessage(`Anamnesis: ${text}`);
+  };
+  /** The user typed another name in the list. */
+  const rename = async (line: string, name: string) => {
+    try {
+      const [kind, id] = [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1)];
+      if (kind === "diagram") return await renameDiagram(id, { name });
+      const from = (await projectNames()).find((one) => projectKey(one) === id);
+      if (!from) return;
+      await renameProject(from, name);
+      await view.reveal(projectLine(name));
+    } catch (err) {
+      explainToUser(err);
+    }
+  };
+  const view = new DiagramsView(filter, rename);
 
   const command = (id: string, run: (item: unknown) => unknown) =>
     vscode.commands.registerCommand(`anamnesis.${id}`, async (item?: unknown) => {
       try {
         await run(item);
       } catch (err) {
-        const conflict = diagramConflictOf(err);
-        const text = conflict?.reason === "name" ? `"${conflict.projectName}" already has a diagram "${conflict.name}".` : explain(err);
-        void vscode.window.showErrorMessage(`Anamnesis: ${text}`);
+        explainToUser(err);
       }
+    });
+  /** Shows what the command made, when the list can be seen. */
+  const making = (id: string, run: (item: unknown) => Promise<string | undefined>) =>
+    command(id, async (item) => {
+      const made = await run(item);
+      if (made) await view.reveal(made);
     });
   const rowCommand = (id: string, run: (row: DiagramRow) => unknown) =>
     command(id, async (item) => {
@@ -372,14 +501,13 @@ export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart
   let refreshTimer: NodeJS.Timeout | undefined;
   const refreshSoon = () => {
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => provider.refresh(), 200);
+    refreshTimer = setTimeout(() => view.refresh(), 200);
   };
 
   context.subscriptions.push(
-    view,
-    // Shows what other machines did, and how long ago the changes were.
-    view.onDidChangeVisibility(({ visible }) => visible && provider.refresh()),
+    vscode.window.registerWebviewViewProvider(VIEW, view, { webviewOptions: { retainContextWhenHidden: true } }),
     onDiagramEvent(refreshSoon),
+    onDiagramSetting((key) => key === PROJECTS_KEY && refreshSoon()),
     onUnsaved(refreshSoon),
     watchDiagramSettings(),
     watchDiagrams({ app: getGatewayIdentity().app, isFocused: () => vscode.window.state.focused, show: ({ id, elements }) => void openDiagram(id, { elements, isByAgent: true }) }),
@@ -391,24 +519,36 @@ export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart
         return engine().toText(document, { detail: "full" });
       },
     }),
-    command("filterAiDiagrams", () => filter.find()),
-    command("savedFilterAiDiagrams", () => filter.prompt()),
+    command("filterAiDiagrams", () => view.find()),
     command("clearFilterAiDiagrams", () => filter.clear()),
     command("refreshAiDiagrams", () => {
       resetDiagramSupport();
-      provider.refresh();
+      void syncDiagramSettings();
+      view.refresh();
     }),
+    command("collapseAiDiagrams", () => view.collapse()),
     command("copyDiagramExample", async () => {
       await vscode.env.clipboard.writeText(DIAGRAM_EXAMPLE);
       void vscode.window.setStatusBarMessage("Copied. Paste it into your AI chat", 3_000);
     }),
-    command("newDiagram", newDiagram),
-    command("importDiagram", importDiagram),
+    command("newDiagramProject", async () => {
+      const name = await newProject();
+      if (!name) return;
+      await view.focus();
+      await view.reveal(projectLine(name));
+    }),
+    command("renameDiagramProject", async (item) => {
+      const name = projectOf(item) ?? (await vscode.window.showQuickPick(await projectNames(), { title: "Rename a project", placeHolder: "Project" }));
+      if (name) await view.edit(projectLine(name));
+    }),
+    command("deleteDiagramProject", removeProject),
+    making("newDiagram", newDiagram),
+    making("importDiagram", importDiagram),
     rowCommand("openDiagram", (row) => openDiagram(row._id)),
     rowCommand("copyDiagramName", copyReference),
-    rowCommand("renameDiagram", rename),
+    rowCommand("renameDiagram", (row) => view.edit(diagramLine(row._id))),
     rowCommand("moveDiagram", move),
-    rowCommand("duplicateDiagram", duplicate),
+    rowCommand("duplicateDiagram", async (row) => view.reveal(await duplicate(row))),
     rowCommand("exportDiagram", exportDiagram),
     rowCommand("compareDiagram", compare),
     rowCommand("restoreDiagram", restore),
@@ -419,7 +559,7 @@ export function registerDiagrams(context: vscode.ExtensionContext): DiagramsPart
   );
 
   return {
-    refresh: () => provider.refresh(),
+    refresh: () => view.refresh(),
     connected() {
       void syncDiagramSettings();
       void uploadDrafts(isOpenHere).catch((err) => console.error("[Anamnesis] diagram drafts:", err));

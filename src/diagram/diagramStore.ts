@@ -22,7 +22,8 @@ import { diagramAppVersion, engine } from "./engine";
  * What windows and agents on this machine share about diagrams, in ~/.anamnesis/diagrams:
  *
  *   events.json         the last change of each diagram, so that every tab and sidebar follows it at once
- *   settings-<account>.json       style presets, custom shapes, theme and autosave of the diagram application
+ *   settings-<account>.json       style presets, custom shapes, theme and autosave of the diagram application,
+ *                                 and the projects of the sidebar (projectFolders.ts)
  *   settings-<account>.sync.json  what this machine and the cloud had last of them (settingsSync.ts)
  *   settings.json       the same without an account. A new account begins with them
  *   drafts/<id>.json    changes of a diagram that are not stored yet: without a connection, or with autosave off
@@ -139,6 +140,16 @@ function writeSetting(account: string | undefined, key: string, value: string, i
 
 export function saveDiagramSetting(key: string, value: string): void {
   writeSetting(settingsAccount(), key, value, true, () => true);
+}
+
+/** Changes a setting that other windows may change as well, such as a list. `change` runs again when one was faster. */
+export function changeDiagramSetting(key: string, change: (current: string | undefined) => string): void {
+  const account = settingsAccount();
+  for (;;) {
+    const current = readSettingsOf(account)[key];
+    const next = change(current);
+    if (next === current || writeSetting(account, key, next, true, (now) => now === current)) return;
+  }
 }
 
 /** Takes in a value from the cloud. False when the user changed the setting since `current` was read. */

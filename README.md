@@ -118,7 +118,9 @@ Ask your agent, for example *"Use Anamnesis to draw the architecture of this pro
 - **Style presets** (right side bar → **Diagram** → **Style Presets**) hold the look of shapes and lines. New ones follow the preset that you select, in every diagram, whether you or an agent adds them. Presets, your own shapes and the choice of autosave belong to your account, so they are there on your other machines too.
 - **The bar above the diagram:** reload the diagram, reload the app, switch autosave, go back and forward through the versions and **Restore** one, copy a reference, and see whether everything is saved. **…** has the rest, such as **Compare with an earlier version** and **Open preview in browser**.
 - **Export** in the diagram's File menu: PNG, SVG, PDF, Markdown (text that can be imported again), JSON, and an animation of the diagram as GIF or MP4 where the IDE can make one.
-- **The view** lists your projects with the diagrams of each. **+** beside a project adds a diagram to it, **+** at the top asks for the project first, and **Import Diagram…** opens a `.json` or `.arc.md` file. A right-click on a diagram renames, duplicates, moves, exports, compares and restores. **Filter** finds projects and diagrams by name; **Saved Filter…** in the **…** menu also shows all diagrams of a project that you type, and reads the details.
+- **The view** holds your projects, which are folders that you make yourself. They have nothing to do with the folders open in the IDE, and they belong to your account. **+** at the top opens a tab that asks for the name of a new project. **+** beside a project opens a new diagram at once, named *Untitled*, *Untitled-1* and so on.
+- **Names** are changed in place: press **F2**, click the pencil beside a row, or click the name inside the open diagram.
+- **A right-click** on a diagram duplicates, moves, exports, compares, restores and deletes it. On a project it adds or imports a diagram, and renames or deletes the project. **Import Diagram…** opens a `.json` or `.arc.md` file. **Filter** finds projects and diagrams by name and details.
 - **VS Code and Cursor side by side:** each has its own MCP server, and a diagram opens in the IDE where you asked for it. That also holds for Claude Code when you start it inside an IDE. Started elsewhere, it uses the IDE that was open first.
 - **Storage:** diagrams are stored in Anamnesis Cloud with their newest 30 versions, like AI Contexts. Without a connection they are kept on this machine and uploaded later.
 
@@ -177,7 +179,7 @@ usage: set -a; . '~/.anamnesis/credentials/mailing-server.env'; set +a; <command
 - **Account** (top of the sidebar): signed-in user, API key name, cloud or local status, this IDE's MCP gateway, and **MCP Tools & Skills**, a popup listing every tool the gateway serves and the installed skills.
 - Views: **Knowledge Graphs**, **Project Prompts**, **Credentials for AI**, **AI Context**, **AI Diagrams**.
 - **Filter** (funnel button) opens the IDE's find box inside the view, right under its title bar: matching rows are highlighted as you type, and the box's own filter toggle hides the others in every view (set `"workbench.list.defaultFindMode": "filter"` to start in that mode). It matches row names. Escape closes it.
-- **Saved Filter…** (in the view's **…** menu) filters on names and details, including collapsed rows, shows `"text" · n of m` next to the view title and is remembered; **Clear Filter** removes it.
+- **Saved Filter…** (in the view's **…** menu) filters on names and details, including collapsed rows, shows `"text" · n of m` next to the view title and is remembered; **Clear Filter** removes it. **AI Diagrams** has one filter box for both: the funnel opens it, and it reads names and details.
 
 ## AI tools: MCP servers and skill
 
